@@ -40,13 +40,17 @@ additive and off the critical path.
 **Acceptance criteria**
 - [ ] `bronze_files` runs the DuckDB loader for CSV, XLSX and Parquet.
 - [ ] Executes **inside a container on `rcd-corp_default`**.
-- [ ] `rcd-corp/output` mounted **read-only**.
+- [ ] `rcd-corp/output` mounted **read-only at `/sources`** (not `/output`).
 - [ ] Publishes an outlet asset.
 
 **Watch out**
 - Must run in-network: Lakekeeper advertises its in-network `BASE_URI`, so a host-run client fails on
   name resolution (EPIC-00 finding).
-- The mount is read-only on purpose — this pipeline must never mutate the source project.
+- The mount is read-only on purpose — this pipeline must never mutate the source project, databases
+  included ([ADR 0002](../adr/0002-source-data-provenance.md)).
+- **Mount it at `/sources`, never `/output`.** oss-lab has its own gitignored `output/` (fixtures and
+  local `data-gen` runs); two directories called `output`, one writable and one not, is a mistake
+  waiting to happen. `/sources` keeps the asymmetry visible in every path in the loader.
 
 ---
 

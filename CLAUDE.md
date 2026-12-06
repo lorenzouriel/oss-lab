@@ -13,7 +13,7 @@ What exists (committed in `fb25586`):
 - **`pyproject.toml`** (package `oss-lab`, console script `data-gen`) and **`.gitignore`**.
 
 **No platform code exists yet.** There is no `compose/`, `dbt/`, `airflow/`, `ingestion/`, `agent/`,
-`tests/`, `docs/adr/`, `docs/runbooks/` or `Makefile`. Every command in the "Commands" section below
+`tests/`, `docs/runbooks/` or `Makefile` (`docs/adr/` now holds ADR 0002). Every command in the "Commands" section below
 is a **contract to be created**, not something you can run today — except `data-gen`, which works:
 
 ```bash
@@ -100,16 +100,12 @@ The `demo` profile is ~200k rows total and fits in one DuckDB file. Partitioning
 `MERGE INTO` are in scope because they are the patterns worth exercising, **not** because the data needs
 them. Don't tune them; don't argue them away either.
 
-## Coupling to rcd-corp — now a decision, not a given
+## Coupling to rcd-corp (read-only, both directions)
 
-Vendoring `data_gen/` means oss-lab **can** produce the 49-table source landscape itself, so it is no
-longer obliged to consume rcd-corp's running stack. Where source data comes from is therefore an
-**open decision** with materially different compose work behind each answer; `PLAN.md § Wiring to
-rcd-corp` lays out option A (consume rcd-corp) vs option B (self-contained) and asks for
-`docs/adr/0002-source-data-provenance.md` **before EPIC-01 writes the compose files**.
-
-**Option A is the plan of record until that ADR says otherwise** — EPIC-01 and EPIC-02 are written
-against it:
+Settled in [`docs/adr/0002-source-data-provenance.md`](docs/adr/0002-source-data-provenance.md):
+**oss-lab consumes rcd-corp.** Vendoring `data_gen/` made a self-contained alternative possible and
+it was rejected — +3 containers on a RAM-bound host, and a lakehouse that generates its own sources
+has removed the integration problem it exists to solve.
 
 1. **Network** — all oss-lab services join rcd-corp's compose network `rcd-corp_default` as `external`,
    reaching `rcd_postgres:5432`, `rcd_sqlserver:1433`, `rcd_mongodb:27017`. rcd-corp must be up first.
@@ -117,10 +113,23 @@ against it:
    ingestion container (`output/csv/`, `output/xlsx/`, `output/parquet/<table>/`). The read-only mount is
    deliberate: this pipeline must never mutate the source project.
 
-Under A, data is produced over there, not here:
-`rcd-data generate --profile demo --seed 42 --sink native` (and `--sink parquet`).
-**Treat any `rcd-corp` change as out of scope unless asked** — that holds under either option, and
-option B never writes into rcd-corp's databases either.
+Data is produced over there, not here: `rcd-data generate --profile demo --seed 42 --sink native`
+(and `--sink parquet`). Treat any `rcd-corp` change as out of scope unless asked.
+
+**Read-only means the whole project, not just its files** — never write into rcd-corp's databases.
+`data_gen`'s `--sink native` is not a way around the mount.
+
+**So `data_gen/` is not the source of production data.** It stays for three jobs: `routing.py` is the
+**scope contract** (49 tables, `validate_routes()` fails on drift); `tests/test_referential_integrity.py`
+is the **authoritative cross-store FK list** silver must stitch (48 assertions, green); and `--seed 42`
+gives **deterministic fixtures** for `tests/ingestion/test_file_loader.py`.
+
+Two conventions, both because they are traps:
+
+- oss-lab's own `output/` is for fixtures and local experiments **only, never the lake's input**
+  (gitignored). The lake reads rcd-corp's `output/` through the mount.
+- **Mount rcd-corp's `output/` at `/sources`, not `/output`.** Two directories called `output`, one
+  writable and one not, is a mistake waiting to happen.
 
 **Anything touching the lake must run in a container on `rcd-corp_default`, never from the host** —
 Lakekeeper advertises its in-network `LAKEKEEPER__BASE_URI` in `/v1/config`, so a host-run client

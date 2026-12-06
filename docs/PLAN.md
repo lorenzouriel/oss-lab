@@ -509,35 +509,42 @@ oss-lab/
 
 ### Wiring to rcd-corp
 
-**This changed when `data_gen/` was vendored.** oss-lab now owns a reduced fork of rcd-corp's
-generator (49 of its 55 tables; see [`data_gen/README.md`](../data_gen/README.md)), so it is no
-longer *obliged* to consume rcd-corp's running stack — it can produce the same source landscape
-itself. That is the flexibility the fork was for, but it also means **where source data comes from
-is now a decision, not a given**, and the two options lead to materially different compose work:
+**Settled in [ADR 0002](adr/0002-source-data-provenance.md): oss-lab consumes rcd-corp.** Vendoring
+`data_gen/` made a self-contained alternative possible, and it was rejected — it would spend 3 more
+containers on a host where RAM is already the binding constraint, and a lakehouse that generates its
+own sources has quietly removed the integration problem it exists to solve.
 
-| | A — consume rcd-corp (as designed) | B — self-contained |
-|---|---|---|
-| Databases | join rcd-corp's network, read `rcd_postgres` / `rcd_sqlserver` / `rcd_mongodb` | oss-lab stands up its own 3 DB containers and `data-gen --sink native` fills them |
-| Files | bind-mount `rcd-corp/output` **read-only** | `data-gen --sink parquet/csv/xlsx` writes oss-lab's own `output/` |
-| rcd-corp must be up | yes, first | no |
-| Cost | +0 containers | +3 containers, on a host where RAM is already the binding constraint |
-| Risk | source landscape can shift under us mid-run | fork silently drifts from upstream |
+Two couplings, both read-only:
 
-**Undecided. Record the call in `docs/adr/0002-source-data-provenance.md` before EPIC-01 writes
-the compose files**, because the answer changes what `compose/docker-compose.core.yml` declares as
-`external` and whether the DuckDB ingestion container needs a bind mount at all. Option A remains
-the plan of record until that ADR says otherwise — EPIC-01 and EPIC-02 are written against it.
-
-Under option A the two couplings are unchanged, and both stay read-only:
-
-1. **Network** — oss-lab services join rcd-corp's existing compose network as `external` to reach
-   `rcd_postgres:5432`, `rcd_sqlserver:1433`, `rcd_mongodb:27017`.
+1. **Network** — oss-lab services join rcd-corp's existing compose network `rcd-corp_default` as
+   `external` to reach `rcd_postgres:5432`, `rcd_sqlserver:1433`, `rcd_mongodb:27017`.
+   rcd-corp must be up first.
 2. **Files** — bind-mount `~/Workspace/Projects/labs/rcd-corp/output` **read-only** into the DuckDB
    ingestion container.
 
-Note that option B does **not** mean writing into rcd-corp's databases. That would mutate the
-source project, which the read-only mount exists to prevent; `--sink native` under B targets
-oss-lab's own containers.
+Source data is produced over there, not here:
+`rcd-data generate --profile demo --seed 42 --sink native` (and `--sink parquet`).
+
+**Read-only means the whole project, not just its files.** Never write into rcd-corp's databases —
+`data_gen`'s `--sink native` is not a way around the read-only mount.
+
+**`data_gen/` therefore is not the source of production data.** It stays for three jobs, and these
+are its stated purpose (see ADR 0002 for the full consequences):
+
+- `routing.py` is the **scope contract** — the 49 tables and their destinations, with
+  `validate_routes()` failing loudly if an upstream re-sync adds one.
+- `tests/test_referential_integrity.py` is the **authoritative cross-store FK list** silver must
+  stitch — 48 assertions, all green, and the input to the `relationships` suite below.
+- **Deterministic test fixtures** at `--seed 42` for `tests/ingestion/test_file_loader.py`, rather
+  than hand-carved files.
+
+Two conventions that follow, because both are traps:
+
+- oss-lab's own `output/` is for fixtures and local experiments **only, never the lake's input**;
+  it is gitignored. The lake reads rcd-corp's `output/` through the mount.
+- **Mount rcd-corp's `output/` at `/sources`, not `/output`** — two directories called `output`, one
+  writable and one not, is a mistake waiting to happen. `/sources` makes the asymmetry visible in
+  every path in the ingestion code.
 
 ### Container/resource budget
 
@@ -576,5 +583,6 @@ End-to-end acceptance, beyond the automated tiers above:
 - `standard` / `loadtest` profiles — architecture supports them, sizing does not yet.
 - JSON/JSONL ingestion (would need a jsonl sink, which was not vendored into `data_gen/`;
   upstream's writes all 55 tables unrouted).
-- **Source-data provenance (A vs B above).** Needs `docs/adr/0002-source-data-provenance.md`
-  before EPIC-01 writes the compose files.
+- A self-contained source stack (oss-lab generating into its own databases) — **rejected** in
+  [ADR 0002](adr/0002-source-data-provenance.md), not deferred. Revisit only if rcd-corp becomes
+  unavailable, or if CI needs tier 3 without it.
