@@ -148,8 +148,17 @@ endpoint well before it can serve queries. Put the wait in `scripts/wait_for_tri
 ### Compose profiles exist because of RAM
 
 Five files: `compose/docker-compose.{core,orchestration,bi,gov,ai}.yml`. ~23 containers on top of
-rcd-corp's 10, against a host with only a few GB genuinely free. **`gov` (OpenSearch) and `ai`
-(ClickHouse + pgvector) cannot both be up, and neither comfortably alongside Airflow.** Cycling
+rcd-corp's 8.
+
+**The budget is Docker's VM, not the host.** `docker info` reports **7.33 GiB total** here while the
+host has 30 GB — Docker Desktop runs a fixed-size VM, so `free -g` tells you nothing useful. Measured
+2026-12-06: rcd-corp's stack is **1.4 GiB** (SQL Server 811 MB is most of it), leaving ~5.9 GiB. The
+`core` slice as budgeted (Trino 4 GB + SeaweedFS 1 GB + Lakekeeper 0.5 + PG 0.5 = 6 GB) **does not
+fit alongside it** — raise Docker's allocation or cut Trino to ~2.5 GB, decided at EPIC-01
+(`PLAN.md` spike finding 6). Stopping rcd-corp's OTel zone frees ~350 MB; oss-lab ingests none of it.
+
+**`gov` (OpenSearch) and `ai` (ClickHouse + pgvector) cannot both be up, and neither comfortably
+alongside Airflow.** Cycling
 profiles is the intended workflow, not a workaround. Every service needs an explicit `mem_limit`; for
 Trino the `mem_limit` *is* the heap control (the image derives heap from `MaxRAMPercentage`) — don't
 hand-write `jvm.config`.

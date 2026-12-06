@@ -190,12 +190,24 @@ the rebuild so they aren't rediscovered:
 
 **Two environment facts worth recording:**
 
-6. **SeaweedFS needs `-ip.bind=0.0.0.0`** alongside `-ip=seaweedfs`. `-ip` sets both the advertised *and*
+6. **The real RAM ceiling is Docker's VM, not the host** (measured 2026-12-06). `docker info` reports
+   **7.33 GiB total** on this machine, while the host has 30 GB — Docker Desktop runs a fixed-size VM,
+   so every `mem_limit` competes inside that 7.33 GiB and the host's free memory is irrelevant.
+   rcd-corp's 8 infrastructure containers measure **1.4 GiB** in total (SQL Server 811 MB is most of
+   it; Postgres 45 MB and the whole OTel zone ~350 MB are minor), leaving **~5.9 GiB for oss-lab**.
+   The plan's `core` slice as budgeted — Trino 4 GB + SeaweedFS 1 GB + Lakekeeper 0.5 GB + its
+   Postgres 0.5 GB = 6 GB — therefore **does not fit alongside rcd-corp**. Two ways out, decide at
+   EPIC-01: raise Docker Desktop's memory allocation (the host has headroom, so this is the real fix),
+   or cut Trino's `mem_limit` to ~2.5 GB and accept a smaller heap. Also free ~350 MB any time by
+   stopping rcd-corp's OTel zone (`loki`, `tempo`, `prometheus`, `grafana`) — oss-lab ingests none of
+   it. **Check `docker info`'s `MemTotal`, never `free -g`, when sizing anything here.**
+7. **SeaweedFS needs `-ip.bind=0.0.0.0`** alongside `-ip=seaweedfs`. `-ip` sets both the advertised *and*
    the bound address, so without the bind flag every `localhost` healthcheck inside the container gets
    connection-refused forever. Also probe the master (`:9333/cluster/status`), not the S3 port — S3
    correctly answers `403` until a request is signed, and `wget --spider` treats `403` as failure.
-7. **Host RAM is the binding constraint, not CPU.** ~7.3 GB free of 30 GB (16 cores). The `core` slice
-   fits comfortably (~1 GB SeaweedFS + 0.5 GB Lakekeeper + 0.5 GB PG + 4 GB Trino), but OpenSearch
+8. **RAM is the binding constraint, not CPU** (16 cores). The ~7.3 GB figure here is Docker's VM
+   total, not host free memory — see finding 6, which supersedes the sizing below. The `core` slice
+   was assumed to fit comfortably (~1 GB SeaweedFS + 0.5 GB Lakekeeper + 0.5 GB PG + 4 GB Trino), but OpenSearch
    (OpenMetadata) and ClickHouse (Langfuse) cannot be up at the same time as Airflow. The compose-profile
    split is a hard requirement here, not a convenience. Trino's image derives heap from
    `MaxRAMPercentage`, so the container `mem_limit` **is** the heap control.
