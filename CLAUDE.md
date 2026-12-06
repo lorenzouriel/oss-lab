@@ -2,24 +2,18 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## Repository state: design + source generator; no platform yet
+## Repository state: plan only, no implementation yet
 
-What exists (committed in `fb25586`):
+Nothing in this plan has been built. The repo contains **only `docs/`** (plus `CLAUDE.md` and
+`.gitignore`) — the design (`docs/PLAN.md`), a 103-story backlog across 11 epics (`docs/tasks/`),
+and one decision record (`docs/adr/`). There is no `compose/`, `dbt/`, `airflow/`, `ingestion/`,
+`agent/`, `tests/`, `docs/runbooks/`, `Makefile` or `pyproject.toml` yet. Every command in the
+"Commands" section below is a **contract to be created**, not something you can run today.
 
-- **`docs/`** — the design (`docs/PLAN.md`) and a 103-story backlog across 11 epics (`docs/tasks/`).
-- **`data_gen/`** — a reduced fork of rcd-corp's generator producing the 49 tables in scope.
-  Working and verified: 196,414 rows in 7s, 48/48 cross-store FK tests green. See
-  [`data_gen/README.md`](data_gen/README.md) for what was dropped and why.
-- **`pyproject.toml`** (package `oss-lab`, console script `data-gen`) and **`.gitignore`**.
-
-**No platform code exists yet.** There is no `compose/`, `dbt/`, `airflow/`, `ingestion/`, `agent/`,
-`tests/`, `docs/runbooks/` or `Makefile` (`docs/adr/` now holds ADR 0002). Every command in the "Commands" section below
-is a **contract to be created**, not something you can run today — except `data-gen`, which works:
-
-```bash
-.venv/bin/data-gen generate --profile demo --seed 42 --sink parquet   # no DB drivers needed
-RCD_OUTPUT_DIR=./output RCD_OUTPUT_FORMAT=parquet .venv/bin/python -m pytest data_gen/tests -q
-```
+A reduced fork of rcd-corp's generator was briefly vendored here as `data_gen/` and then **deleted**
+— oss-lab consumes rcd-corp instead and keeps no second copy of the generator
+([ADR 0002](docs/adr/0002-source-data-provenance.md)). It is in git history at `fb25586` if ever
+needed; don't reintroduce it without revisiting that ADR.
 
 The first commit (`6e39f42 plan`) contains a `.claude/` plugin tree whose 1095 files are deleted in
 the working tree but **not staged**. `OSS-017` requires resolving that deliberately (commit the
@@ -103,33 +97,29 @@ them. Don't tune them; don't argue them away either.
 ## Coupling to rcd-corp (read-only, both directions)
 
 Settled in [`docs/adr/0002-source-data-provenance.md`](docs/adr/0002-source-data-provenance.md):
-**oss-lab consumes rcd-corp.** Vendoring `data_gen/` made a self-contained alternative possible and
-it was rejected — +3 containers on a RAM-bound host, and a lakehouse that generates its own sources
-has removed the integration problem it exists to solve.
+**oss-lab consumes rcd-corp and keeps no copy of the generator.** A self-contained alternative was
+rejected — +3 containers on a RAM-bound host, a lakehouse that generates its own sources has removed
+the integration problem it exists to solve, and a second copy of the generator can only drift from
+the one the pipeline actually reads.
 
 1. **Network** — all oss-lab services join rcd-corp's compose network `rcd-corp_default` as `external`,
    reaching `rcd_postgres:5432`, `rcd_sqlserver:1433`, `rcd_mongodb:27017`. rcd-corp must be up first.
-2. **Files** — bind-mount `~/Workspace/Projects/labs/rcd-corp/output` **read-only** into the DuckDB
-   ingestion container (`output/csv/`, `output/xlsx/`, `output/parquet/<table>/`). The read-only mount is
-   deliberate: this pipeline must never mutate the source project.
+2. **Files** — bind-mount `~/Workspace/Projects/labs/rcd-corp/output` **read-only at `/sources`**
+   (`csv/`, `xlsx/`, `parquet/<table>/` beneath it) into the DuckDB ingestion container. Mount it at
+   `/sources`, never `/output`: the path should say it is read and never written. The read-only mount
+   is deliberate — this pipeline must never mutate the source project.
 
 Data is produced over there, not here: `rcd-data generate --profile demo --seed 42 --sink native`
 (and `--sink parquet`). Treat any `rcd-corp` change as out of scope unless asked.
 
 **Read-only means the whole project, not just its files** — never write into rcd-corp's databases.
-`data_gen`'s `--sink native` is not a way around the mount.
 
-**So `data_gen/` is not the source of production data.** It stays for three jobs: `routing.py` is the
-**scope contract** (49 tables, `validate_routes()` fails on drift); `tests/test_referential_integrity.py`
-is the **authoritative cross-store FK list** silver must stitch (48 assertions, green); and `--seed 42`
-gives **deterministic fixtures** for `tests/ingestion/test_file_loader.py`.
-
-Two conventions, both because they are traps:
-
-- oss-lab's own `output/` is for fixtures and local experiments **only, never the lake's input**
-  (gitignored). The lake reads rcd-corp's `output/` through the mount.
-- **Mount rcd-corp's `output/` at `/sources`, not `/output`.** Two directories called `output`, one
-  writable and one not, is a mistake waiting to happen.
+**rcd-corp owns the source contract; this plan mirrors it.** Two of its files are the authority:
+`rcd_data/routing.py` (the 49 tables and their destinations) and
+`rcd_data/tests/test_referential_integrity.py` (the **cross-store FK list** silver must stitch —
+48 assertions, tabulated in `PLAN.md § Cross-store FKs`). Fixtures for
+`tests/ingestion/test_file_loader.py` are **truncated copies of rcd-corp's real output**, committed
+here, so tier 1 needs nothing — not even rcd-corp present.
 
 **Anything touching the lake must run in a container on `rcd-corp_default`, never from the host** —
 Lakekeeper advertises its in-network `LAKEKEEPER__BASE_URI` in `/v1/config`, so a host-run client

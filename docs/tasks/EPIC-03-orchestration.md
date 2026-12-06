@@ -48,9 +48,10 @@ additive and off the critical path.
   name resolution (EPIC-00 finding).
 - The mount is read-only on purpose — this pipeline must never mutate the source project, databases
   included ([ADR 0002](../adr/0002-source-data-provenance.md)).
-- **Mount it at `/sources`, never `/output`.** oss-lab has its own gitignored `output/` (fixtures and
-  local `data-gen` runs); two directories called `output`, one writable and one not, is a mistake
-  waiting to happen. `/sources` keeps the asymmetry visible in every path in the loader.
+- **Mount it at `/sources`, never `/output`.** The container path should say what the directory is:
+  a set of sources this pipeline reads and must never write. `/output` reads like something this
+  pipeline produces, which is exactly backwards and the kind of thing someone later "fixes" by
+  removing `:ro`.
 
 ---
 

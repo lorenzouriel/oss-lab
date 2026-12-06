@@ -1,11 +1,11 @@
 # ADR 0002 — Source data comes from rcd-corp, not from `data_gen/`
 
-- **Status:** Accepted
+- **Status:** Accepted (amended same day — see *Amendment* below)
 - **Date:** 2026-12-06
 - **Deciders:** Lorenzo
 - **Supersedes / superseded by:** —
 - **Related:** `docs/adr/0001-file-ingestion-commit-mechanism.md` (not yet written; due at the
-  Phase 0 gate), `data_gen/README.md`, `PLAN.md § Wiring to rcd-corp`
+  Phase 0 gate), `PLAN.md § Wiring to rcd-corp`
 
 ## Context
 
@@ -54,32 +54,37 @@ Source data is produced over there, not here:
 
 ## Consequences
 
-### What this does not change
-
-`data_gen/` stays. Under option A it is **not** the production source of data, but it remains load
-bearing in three ways, and these are now its stated purpose:
-
-1. **`routing.py` is the scope contract.** It is what pins the 49 tables and their destinations, and
-   `validate_routes()` is what fails loudly if a re-sync from upstream adds a table.
-2. **`tests/test_referential_integrity.py` is the authoritative cross-store FK list** that silver
-   must stitch — 48 assertions, all green, and the input to EPIC-04's `relationships` tests.
-3. **Deterministic test fixtures.** The plan requires small committed fixture files for
-   `tests/ingestion/test_file_loader.py` (a 3-row CSV, a tiny XLSX, two `.parquet` files).
-   `data-gen` at `--seed 42` can produce those reproducibly, which is better than hand-carving them.
-
 ### Rules this creates
 
-- **oss-lab's own `output/` is for fixtures and local experiments only. It is never the lake's
-  input.** It is gitignored. The lake reads rcd-corp's `output/` through the read-only mount.
-- **Do not mount rcd-corp's `output/` at a container path named `/output`.** Two directories called
-  `output` — one ours, one theirs, one writable, one not — is a trap. Mount it at `/sources`
-  (read-only) so the asymmetry is visible in every path in the ingestion code.
-- **Never write into rcd-corp's databases**, with `--sink native` or anything else. That would
-  mutate the source project, which the read-only file mount exists to prevent. The read-only
-  constraint is about the whole project, not just its files.
-- **`data_gen/` must not drift silently.** Re-sync it deliberately, and re-run
-  `data-gen validate` plus `pytest data_gen/tests` after any re-sync. If the fork and rcd-corp ever
-  disagree about the shape of a table, **rcd-corp wins** — it is what the pipeline actually reads.
+- **Do not mount rcd-corp's `output/` at a container path named `/output`.** Mount it at `/sources`,
+  read-only. The path should say what it is — a set of sources this pipeline reads and never writes —
+  so the asymmetry is visible in every path in the ingestion code.
+- **Never write into rcd-corp's databases.** That would mutate the source project, which the
+  read-only file mount exists to prevent. The read-only constraint is about the whole project, not
+  just its files.
+- **rcd-corp is the single source of truth for the source landscape.** oss-lab does not keep a second
+  copy of the generator; see the amendment below.
+
+## Amendment (2026-12-06, same day)
+
+The decision above stands unchanged. Its original *Consequences* section kept the vendored
+`data_gen/` fork on the grounds that it still had three jobs under option A (a scope contract, the
+cross-store FK list, and fixture generation). **That was reconsidered and `data_gen/` was deleted**:
+once oss-lab consumes rcd-corp, a second copy of the generator is a liability — it can drift from
+the thing the pipeline actually reads, and the "rcd-corp wins on disagreement" rule it needed is a
+sign the copy should not exist. One generator, in one place.
+
+Its three jobs resolve to rcd-corp or to this plan instead:
+
+| Job | Now served by |
+|---|---|
+| Scope contract (49 tables, 6 destinations) | `rcd-corp/rcd_data/routing.py`, mirrored in `PLAN.md` and enumerated in EPIC-02 |
+| Cross-store FK list silver must stitch | `rcd-corp/rcd_data/tests/test_referential_integrity.py`, tabulated in `PLAN.md § Cross-store FKs` |
+| Fixture files for `tests/ingestion/test_file_loader.py` | **truncated copies of rcd-corp's real output** — a 3-row slice of a real CSV is better evidence than a generated one |
+
+What this costs: reading the source contract now means opening a sibling repo rather than this one,
+and oss-lab cannot regenerate its sources if rcd-corp is unavailable. Both are accepted — they are
+the same coupling option A already chose, made honest.
 
 ### Costs accepted
 

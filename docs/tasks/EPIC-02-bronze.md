@@ -159,9 +159,20 @@ The contract every bronze table obeys. Build this first — 021–026 all depend
 
 **Acceptance criteria**
 - [ ] Fixtures committed: a 3-row CSV, a tiny XLSX, and **two** Parquet files.
+- [ ] Fixtures are **truncated slices of rcd-corp's real output**, not hand-written files.
 - [ ] Asserts `all_varchar` applied, provenance columns stamped, `_batch_id` unique per run.
 - [ ] Asserts the Parquet glob picks up both `data.parquet` **and** `stream_*.parquet`.
-- [ ] Tier 1 — runs with no containers.
+- [ ] Tier 1 — runs with no containers, and with rcd-corp absent.
+
+**Watch out**
+- Cut the fixtures from real output rather than authoring them. oss-lab keeps no generator of its own
+  ([ADR 0002](../adr/0002-source-data-provenance.md)), and a hand-written file only proves the loader
+  handles files you already imagined correctly.
+- **Take the XLSX fixture from a workbook `stream` has already rewritten**, so it carries the real
+  accumulated type drift (fact 7: `date` → `datetime64`, nullable int → `float64`). A clean XLSX
+  exercises none of the hazard this test exists for.
+- Once committed, these files are the test's ground truth — they must not be regenerated casually,
+  or the test starts measuring a different thing than it did yesterday.
 
 ---
 

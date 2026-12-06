@@ -446,6 +446,14 @@ error-level, or the suite is red on day one and everyone learns to ignore it:
   attendance 51,600 · web_sessions 25,000 · fx_rates 5,760 · budgets 180). **Must be `warn` for Parquet
   sources**, because stale `stream_*.parquet` (fact 6) inflates counts — erroring here would misdiagnose a
   known `rcd-corp` artifact as a pipeline bug. Failure message points at the cleanup command.
+
+  > **These five counts are measured, not estimated.** A full `demo` generation at `--seed 42` was
+  > run against the generator on 2026-12-06: **49 routed tables, 196,414 rows total**, and all 48 of
+  > `test_referential_integrity.py`'s cross-store FK assertions green. `attendance` is exactly
+  > **51,600**, not the ≈51,400 an earlier draft of this plan carried. The run used a temporary local
+  > fork of the generator, since deleted (ADR 0002); the numbers are properties of rcd-corp's
+  > generator at that seed and reproducible there with
+  > `rcd-data generate --profile demo --seed 42 --sink parquet`.
 - `assert_no_orphan_cross_store_fks.sql` — consolidated view of the FK suite
 - `assert_gold_reconciles_to_silver.sql` — mart revenue == sum of silver facts
 - `assert_single_currency_in_gold.sql` — everything normalized to BRL
@@ -509,42 +517,40 @@ oss-lab/
 
 ### Wiring to rcd-corp
 
-**Settled in [ADR 0002](adr/0002-source-data-provenance.md): oss-lab consumes rcd-corp.** Vendoring
-`data_gen/` made a self-contained alternative possible, and it was rejected — it would spend 3 more
-containers on a host where RAM is already the binding constraint, and a lakehouse that generates its
-own sources has quietly removed the integration problem it exists to solve.
+**Settled in [ADR 0002](adr/0002-source-data-provenance.md): oss-lab consumes rcd-corp, and keeps no
+copy of the generator.** A self-contained alternative was briefly possible (a reduced fork of the
+generator was vendored, then deleted) and is rejected: it would spend 3 more containers on a host
+where RAM is already the binding constraint, a lakehouse that generates its own sources has quietly
+removed the integration problem it exists to solve, and a second copy of the generator can only
+drift from the one the pipeline actually reads.
 
 Two couplings, both read-only:
 
 1. **Network** — oss-lab services join rcd-corp's existing compose network `rcd-corp_default` as
    `external` to reach `rcd_postgres:5432`, `rcd_sqlserver:1433`, `rcd_mongodb:27017`.
    rcd-corp must be up first.
-2. **Files** — bind-mount `~/Workspace/Projects/labs/rcd-corp/output` **read-only** into the DuckDB
-   ingestion container.
+2. **Files** — bind-mount `~/Workspace/Projects/labs/rcd-corp/output` **read-only at `/sources`**
+   (not `/output` — the path should say it is read, never written) into the DuckDB ingestion
+   container.
 
 Source data is produced over there, not here:
 `rcd-data generate --profile demo --seed 42 --sink native` (and `--sink parquet`).
 
-**Read-only means the whole project, not just its files.** Never write into rcd-corp's databases —
-`data_gen`'s `--sink native` is not a way around the read-only mount.
+**Read-only means the whole project, not just its files.** Never write into rcd-corp's databases,
+and treat any rcd-corp change as out of scope unless asked.
 
-**`data_gen/` therefore is not the source of production data.** It stays for three jobs, and these
-are its stated purpose (see ADR 0002 for the full consequences):
+**So rcd-corp owns the source contract, and this plan mirrors it.** Two of its files are the
+authority to read before writing bronze or silver:
 
-- `routing.py` is the **scope contract** — the 49 tables and their destinations, with
-  `validate_routes()` failing loudly if an upstream re-sync adds one.
-- `tests/test_referential_integrity.py` is the **authoritative cross-store FK list** silver must
-  stitch — 48 assertions, all green, and the input to the `relationships` suite below.
-- **Deterministic test fixtures** at `--seed 42` for `tests/ingestion/test_file_loader.py`, rather
-  than hand-carved files.
+- `rcd_data/routing.py` — the 49 tables and their destinations. EPIC-02 enumerates them; this plan's
+  scope table mirrors them.
+- `rcd_data/tests/test_referential_integrity.py` — the **authoritative cross-store FK list** silver
+  must stitch, tabulated under *Cross-store FKs* above and the input to the `relationships` suite.
 
-Two conventions that follow, because both are traps:
-
-- oss-lab's own `output/` is for fixtures and local experiments **only, never the lake's input**;
-  it is gitignored. The lake reads rcd-corp's `output/` through the mount.
-- **Mount rcd-corp's `output/` at `/sources`, not `/output`** — two directories called `output`, one
-  writable and one not, is a mistake waiting to happen. `/sources` makes the asymmetry visible in
-  every path in the ingestion code.
+Test fixtures for `tests/ingestion/test_file_loader.py` are **truncated copies of rcd-corp's real
+output** (a 3-row slice of a real CSV, a tiny XLSX, two small `.parquet` files), committed to this
+repo. Real files are better evidence than generated ones, and they keep tier 1 free of any
+dependency on rcd-corp being present.
 
 ### Container/resource budget
 
@@ -581,8 +587,9 @@ End-to-end acceptance, beyond the automated tiers above:
 - `stream` mode operation (changes silver to `append` semantics for specific tables).
 - OTel zone → `ops_mart` (needs Loki/Tempo/Prometheus API reads or a second collector exporter).
 - `standard` / `loadtest` profiles — architecture supports them, sizing does not yet.
-- JSON/JSONL ingestion (would need a jsonl sink, which was not vendored into `data_gen/`;
-  upstream's writes all 55 tables unrouted).
+- JSON/JSONL ingestion (would need `rcd-data generate --sink jsonl`, which writes all 55 tables
+  unrouted).
 - A self-contained source stack (oss-lab generating into its own databases) — **rejected** in
-  [ADR 0002](adr/0002-source-data-provenance.md), not deferred. Revisit only if rcd-corp becomes
-  unavailable, or if CI needs tier 3 without it.
+  [ADR 0002](adr/0002-source-data-provenance.md), not deferred; the generator fork that made it
+  possible has been deleted. Revisit only if rcd-corp becomes unavailable, or if CI needs tier 3
+  without it.
