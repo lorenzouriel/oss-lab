@@ -509,11 +509,35 @@ oss-lab/
 
 ### Wiring to rcd-corp
 
-Two couplings, both read-only:
+**This changed when `data_gen/` was vendored.** oss-lab now owns a reduced fork of rcd-corp's
+generator (49 of its 55 tables; see [`data_gen/README.md`](../data_gen/README.md)), so it is no
+longer *obliged* to consume rcd-corp's running stack — it can produce the same source landscape
+itself. That is the flexibility the fork was for, but it also means **where source data comes from
+is now a decision, not a given**, and the two options lead to materially different compose work:
+
+| | A — consume rcd-corp (as designed) | B — self-contained |
+|---|---|---|
+| Databases | join rcd-corp's network, read `rcd_postgres` / `rcd_sqlserver` / `rcd_mongodb` | oss-lab stands up its own 3 DB containers and `data-gen --sink native` fills them |
+| Files | bind-mount `rcd-corp/output` **read-only** | `data-gen --sink parquet/csv/xlsx` writes oss-lab's own `output/` |
+| rcd-corp must be up | yes, first | no |
+| Cost | +0 containers | +3 containers, on a host where RAM is already the binding constraint |
+| Risk | source landscape can shift under us mid-run | fork silently drifts from upstream |
+
+**Undecided. Record the call in `docs/adr/0002-source-data-provenance.md` before EPIC-01 writes
+the compose files**, because the answer changes what `compose/docker-compose.core.yml` declares as
+`external` and whether the DuckDB ingestion container needs a bind mount at all. Option A remains
+the plan of record until that ADR says otherwise — EPIC-01 and EPIC-02 are written against it.
+
+Under option A the two couplings are unchanged, and both stay read-only:
+
 1. **Network** — oss-lab services join rcd-corp's existing compose network as `external` to reach
    `rcd_postgres:5432`, `rcd_sqlserver:1433`, `rcd_mongodb:27017`.
 2. **Files** — bind-mount `~/Workspace/Projects/labs/rcd-corp/output` **read-only** into the DuckDB
    ingestion container.
+
+Note that option B does **not** mean writing into rcd-corp's databases. That would mutate the
+source project, which the read-only mount exists to prevent; `--sink native` under B targets
+oss-lab's own containers.
 
 ### Container/resource budget
 
@@ -550,4 +574,7 @@ End-to-end acceptance, beyond the automated tiers above:
 - `stream` mode operation (changes silver to `append` semantics for specific tables).
 - OTel zone → `ops_mart` (needs Loki/Tempo/Prometheus API reads or a second collector exporter).
 - `standard` / `loadtest` profiles — architecture supports them, sizing does not yet.
-- JSON/JSONL ingestion (would need `rcd-data generate --sink jsonl`, which writes all 55 tables unrouted).
+- JSON/JSONL ingestion (would need a jsonl sink, which was not vendored into `data_gen/`;
+  upstream's writes all 55 tables unrouted).
+- **Source-data provenance (A vs B above).** Needs `docs/adr/0002-source-data-provenance.md`
+  before EPIC-01 writes the compose files.

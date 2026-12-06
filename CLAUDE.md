@@ -2,17 +2,28 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## Repository state: plan only, no implementation yet
+## Repository state: design + source generator; no platform yet
 
-Nothing in this plan has been built. The repo contains **only `docs/`** — a detailed design
-(`docs/PLAN.md`) and a 103-story backlog across 11 epics (`docs/tasks/`). There is no `compose/`,
-`dbt/`, `airflow/`, `ingestion/`, `agent/`, `tests/`, `docs/runbooks/`, `Makefile` or `.gitignore` yet.
-Every command in the "Commands" section below is a **contract to be created**, not something you can
-run today.
+What exists (committed in `fb25586`):
 
-The single commit (`6e39f42 plan`) contains a `.claude/` plugin tree whose 1095 files are staged as
-deleted in the working tree. `OSS-017` requires resolving that deliberately (commit the deletion or
-restore) so `git status` becomes readable.
+- **`docs/`** — the design (`docs/PLAN.md`) and a 103-story backlog across 11 epics (`docs/tasks/`).
+- **`data_gen/`** — a reduced fork of rcd-corp's generator producing the 49 tables in scope.
+  Working and verified: 196,414 rows in 7s, 48/48 cross-store FK tests green. See
+  [`data_gen/README.md`](data_gen/README.md) for what was dropped and why.
+- **`pyproject.toml`** (package `oss-lab`, console script `data-gen`) and **`.gitignore`**.
+
+**No platform code exists yet.** There is no `compose/`, `dbt/`, `airflow/`, `ingestion/`, `agent/`,
+`tests/`, `docs/adr/`, `docs/runbooks/` or `Makefile`. Every command in the "Commands" section below
+is a **contract to be created**, not something you can run today — except `data-gen`, which works:
+
+```bash
+.venv/bin/data-gen generate --profile demo --seed 42 --sink parquet   # no DB drivers needed
+RCD_OUTPUT_DIR=./output RCD_OUTPUT_FORMAT=parquet .venv/bin/python -m pytest data_gen/tests -q
+```
+
+The first commit (`6e39f42 plan`) contains a `.claude/` plugin tree whose 1095 files are deleted in
+the working tree but **not staged**. `OSS-017` requires resolving that deliberately (commit the
+deletion or restore) so `git status` becomes readable; it was left untouched on purpose.
 
 ### Read this before touching anything
 
@@ -89,7 +100,16 @@ The `demo` profile is ~200k rows total and fits in one DuckDB file. Partitioning
 `MERGE INTO` are in scope because they are the patterns worth exercising, **not** because the data needs
 them. Don't tune them; don't argue them away either.
 
-## Coupling to rcd-corp (read-only, both directions)
+## Coupling to rcd-corp — now a decision, not a given
+
+Vendoring `data_gen/` means oss-lab **can** produce the 49-table source landscape itself, so it is no
+longer obliged to consume rcd-corp's running stack. Where source data comes from is therefore an
+**open decision** with materially different compose work behind each answer; `PLAN.md § Wiring to
+rcd-corp` lays out option A (consume rcd-corp) vs option B (self-contained) and asks for
+`docs/adr/0002-source-data-provenance.md` **before EPIC-01 writes the compose files**.
+
+**Option A is the plan of record until that ADR says otherwise** — EPIC-01 and EPIC-02 are written
+against it:
 
 1. **Network** — all oss-lab services join rcd-corp's compose network `rcd-corp_default` as `external`,
    reaching `rcd_postgres:5432`, `rcd_sqlserver:1433`, `rcd_mongodb:27017`. rcd-corp must be up first.
@@ -97,8 +117,10 @@ them. Don't tune them; don't argue them away either.
    ingestion container (`output/csv/`, `output/xlsx/`, `output/parquet/<table>/`). The read-only mount is
    deliberate: this pipeline must never mutate the source project.
 
-Data is produced over there, not here: `rcd-data generate --profile demo --seed 42 --sink native`
-(and `--sink parquet`). Treat any `rcd-corp` change as out of scope unless asked.
+Under A, data is produced over there, not here:
+`rcd-data generate --profile demo --seed 42 --sink native` (and `--sink parquet`).
+**Treat any `rcd-corp` change as out of scope unless asked** — that holds under either option, and
+option B never writes into rcd-corp's databases either.
 
 **Anything touching the lake must run in a container on `rcd-corp_default`, never from the host** —
 Lakekeeper advertises its in-network `LAKEKEEPER__BASE_URI` in `/v1/config`, so a host-run client
