@@ -1,0 +1,6 @@
+# Versions pinned to what the 2026-12-05 spike actually exercised, so the
+# Phase 0 gate is reproducible rather than "whatever resolved today".
+duckdb==2.0.1
+pyiceberg[pyarrow]==0.12.0
+trino==0.340.0
+boto3==1.44.19
