@@ -3,4 +3,4 @@
 duckdb==2.0.1
 pyiceberg[pyarrow]==0.12.0
 trino==0.340.0
-boto3==1.44.19
+boto3

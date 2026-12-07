@@ -40,7 +40,7 @@ services:
       - -ip.bind=0.0.0.0
     volumes:
       - seaweedfs_data:/data
-      - ../infra/seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro
+      - ./seaweedfs-s3.json:/etc/seaweedfs/s3.json:ro
     ports:
       - "${SEAWEEDFS_S3_PORT:-8333}:8333"
       - "${SEAWEEDFS_MASTER_PORT:-9333}:9333"
@@ -130,7 +130,7 @@ services:
       S3_REGION: ${S3_REGION:-local-01}
       WAREHOUSE_NAME: ${WAREHOUSE_NAME:-lakehouse}
     volumes:
-      - ../infra/trino/etc/catalog:/etc/trino/catalog:ro
+      - ./trino-iceberg.properties:/etc/trino/catalog/iceberg.properties:ro
     ports:
       - "${TRINO_PORT:-8080}:8080"
     healthcheck:
@@ -155,7 +155,7 @@ services:
   bootstrap:
     build: &tools_build
       context: ..
-      dockerfile: spike/Dockerfile
+      dockerfile: infra/Dockerfile
     image: oss-lab/tools:dev
     container_name: oss_bootstrap
     depends_on:
@@ -173,7 +173,7 @@ services:
       WAREHOUSE_NAME: ${WAREHOUSE_NAME:-lakehouse}
       TRINO_HOST: trino
       TRINO_PORT: "8080"
-    command: ["python", "infra/lakekeeper/bootstrap.py"]
+    command: ["python", "infra/bootstrap.py"]
     restart: "no"
     mem_limit: 256m
     profiles: ["tools"]
@@ -191,7 +191,7 @@ services:
       # says the directory is read and never written, and :ro enforces it.
       # This pipeline must never mutate the source project (ADR 0002).
       - ${RCD_OUTPUT_DIR:-${HOME}/Workspace/Projects/labs/rcd-corp/output}:/sources:ro
-    command: ["python", "spike/run.py"]
+    command: ["python", "infra/spike.py"]
     restart: "no"
     mem_limit: 512m
     profiles: ["tools"]

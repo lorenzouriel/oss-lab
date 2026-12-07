@@ -11,7 +11,7 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
-COMPOSE_CORE := docker compose --env-file compose/.env -f compose/docker-compose.core.yml
+COMPOSE_CORE := docker compose --env-file infra/.env -f infra/compose.core.yml
 RCD_DIR      ?= $(HOME)/Workspace/Projects/labs/rcd-corp
 TRINO_URL    ?= http://localhost:8080
 
@@ -53,13 +53,13 @@ check-rcd: ## Fail fast if rcd-corp's network is absent
 		|| { echo "rcd-corp's network is missing. Run 'make rcd-up' first."; exit 1; }
 
 # ---------------------------------------------------------------- core slice
-compose/.env:
-	@cp compose/.env.example compose/.env
-	@echo "Created compose/.env from the example. Lab-only defaults; edit if needed."
+infra/.env:
+	@cp infra/env.example infra/.env
+	@echo "Created infra/.env from infra/env.example. Lab-only defaults; edit if needed."
 
-core-up: compose/.env check-rcd ## Start the core slice and WAIT until Trino can serve queries
+core-up: infra/.env check-rcd ## Start the core slice and WAIT until Trino can serve queries
 	$(COMPOSE_CORE) up -d
-	@TRINO_URL=$(TRINO_URL) ./scripts/wait_for_trino.sh
+	@TRINO_URL=$(TRINO_URL) ./infra/wait_for_trino.sh
 
 core-down: ## Stop the core slice (volumes kept)
 	$(COMPOSE_CORE) down
@@ -75,15 +75,15 @@ ps: ## Show container status and memory use
 	@echo
 	@docker stats --no-stream --format '{{.Name}}\t{{.MemUsage}}' | sort
 
-config: compose/.env ## Validate every compose file
+config: infra/.env ## Validate every compose file
 	@$(COMPOSE_CORE) config -q && echo "core: valid"
 
 # ------------------------------------------------------------------ bootstrap
-bootstrap: compose/.env ## Idempotent: S3 bucket + Lakekeeper bootstrap + warehouse
+bootstrap: infra/.env ## Idempotent: S3 bucket + Lakekeeper bootstrap + warehouse
 	$(COMPOSE_CORE) --profile tools run --rm --build bootstrap
 
 # ----------------------------------------------------------- the Phase 0 gate
-spike: compose/.env ## Phase 0 cross-engine write proof; exits non-zero on failure
+spike: infra/.env ## Phase 0 cross-engine write proof; exits non-zero on failure
 	$(COMPOSE_CORE) --profile tools run --rm --build spike
 
 # ----------------------------------------------------------------------- tests

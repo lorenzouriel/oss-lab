@@ -8,8 +8,9 @@ __pycache__/
 
 # Secrets — never commit. `.env.example` is tracked and documents the variables.
 .env
+infra/.env
 .env.local
-!.env.example
+!env.example
 
 # Generator output. data_gen writes here; the lake reads rcd-corp's own
 # output/ via a read-only bind mount, so nothing here belongs in git.

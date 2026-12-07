@@ -12,19 +12,22 @@ how it will run as an Airflow task anyway.
 
 REQUIRED -- the architecture we chose (see docs/adr/0001):
 
-  1-5   OSS-004  Trino: CREATE SCHEMA / TABLE / INSERT / MERGE INTO / optimize
-  6     OSS-024  DuckDB reads a REAL rcd-corp file from /sources as all_varchar
-  7     OSS-006  PyIceberg commits that Arrow table to the catalog
-  8     OSS-007  Trino reads back what PyIceberg committed  <-- THE GATE
+  1-5  OSS-004  Trino: CREATE SCHEMA / TABLE / INSERT / MERGE INTO / optimize
+  6    OSS-024  pandas reads a REAL rcd-corp file from /sources as all-string
+  7    OSS-006  PyIceberg commits that Arrow table to the catalog
+  8    OSS-007  Trino reads back what PyIceberg committed  <-- THE GATE
 
-INFORMATIONAL -- the road not taken, measured so the ADR rests on evidence
-rather than opinion. These never fail the gate:
+There is exactly ONE query engine in this stack: Trino. File ingestion is
+pandas -> pyarrow -> PyIceberg, a library pipeline inside one task, not a
+second engine attached to the catalog. DuckDB was considered and dropped:
+it brought its own Iceberg extension, an S3 secret, an oauth2 workaround and
+a 403 on commit, to do a job pandas does with no extra moving parts.
 
-  9-10  OSS-005  DuckDB attaches the REST catalog and writes Iceberg directly
-
-Trino is the only engine that writes Iceberg through its own extension.
-DuckDB is a file reader whose output is committed by PyIceberg, which is why
-checks 9-10 are evidence and not requirements.
+Verification of the commit goes through TRINO, not PyIceberg's own reader.
+PyIceberg 0.12's Avro manifest decoder fails on Lakekeeper's gzip-compressed
+manifest list ("Negative size passed to PyBytes_FromStringAndSize"), which
+says nothing about whether the data landed -- and Trino is the engine that
+actually has to read bronze, so it is the honest check.
 """
 from __future__ import annotations
 
@@ -52,8 +55,7 @@ PROBE_CSV = f"{SOURCES}/csv/fx_rates.csv"
 
 SCHEMA = "spike"
 T_TRINO = "trino_written"
-T_BRONZE = "file_fx_rates_probe"   # written by DuckDB->Arrow->PyIceberg
-T_DUCKDB = "duckdb_direct_written"  # informational only
+T_BRONZE = "file_fx_rates_probe"   # written by pandas->Arrow->PyIceberg
 
 BATCH_ID = str(uuid.uuid4())
 results: list[dict] = []
@@ -150,19 +152,18 @@ def _():
     return "lab retention override in effect"
 
 
-# --------------------------------------------------- DuckDB as a FILE READER
-print("\n--- OSS-024  DuckDB reads a real rcd-corp file  [REQUIRED] ---")
+# ------------------------------------------------------ pandas as FILE READER
+print("\n--- OSS-024  pandas reads a real rcd-corp file  [REQUIRED] ---")
 
-import duckdb  # noqa: E402
+import pandas as pd  # noqa: E402
+import pyarrow as pa  # noqa: E402
 
-ddb = duckdb.connect()
 arrow_table = None
 
 
-@check("OSS-024", "DuckDB reads fx_rates.csv as all_varchar")
+@check("OSS-024", "pandas reads fx_rates.csv as all-string")
 def _():
     global arrow_table
-    import pyarrow as pa
 
     if not os.path.exists(PROBE_CSV):
         raise AssertionError(
@@ -170,17 +171,19 @@ def _():
             f"{SOURCES}? Generate it with: rcd-data generate --profile demo "
             "--seed 42 --sink native"
         )
-    # all_varchar=true is the whole point: it makes bronze immune to the XLSX
-    # type drift in fact 7 and defers every cast to silver.
-    rel = ddb.sql(f"SELECT * FROM read_csv('{PROBE_CSV}', all_varchar=true)")
-    arrow_table = rel.arrow()
+    # dtype=str is the pandas spelling of all_varchar: it makes bronze immune
+    # to the XLSX type drift in fact 7 and defers every cast to silver.
+    # keep_default_na=False matters -- without it pandas turns empty strings
+    # into NaN and the "everything is a string" guarantee quietly breaks.
+    df = pd.read_csv(PROBE_CSV, dtype=str, keep_default_na=False)
+    arrow_table = pa.Table.from_pandas(df, preserve_index=False)
 
     types = {f.name: str(f.type) for f in arrow_table.schema}
     non_str = {k: v for k, v in types.items() if v != "string"}
-    assert not non_str, f"all_varchar did not hold: {non_str}"
+    assert not non_str, f"all-string did not hold: {non_str}"
 
     # Stamp the four provenance columns every bronze table carries (OSS-027).
-    # One helper for all of them, because the real macro stamps 49 tables and
+    # One loop for all of them, because the real macro stamps 49 tables and
     # must not become 49 copies.
     n = arrow_table.num_rows
     now = datetime.now(timezone.utc)
@@ -191,10 +194,9 @@ def _():
         ("_batch_id", BATCH_ID, pa.string()),
     ):
         arrow_table = arrow_table.append_column(name, pa.array([value] * n, type=typ))
-    assert arrow_table.num_rows == 5760, (
-        f"expected fx_rates to have 5,760 rows at demo, got {arrow_table.num_rows}"
-    )
-    return f"{arrow_table.num_rows:,} rows, {arrow_table.num_columns} cols, all varchar + provenance"
+
+    assert n == 5760, f"expected fx_rates to have 5,760 rows at demo, got {n}"
+    return f"{n:,} rows, {arrow_table.num_columns} cols, all string + provenance"
 
 
 # ------------------------------------------------------- PyIceberg: the commit
@@ -209,6 +211,10 @@ def rest_catalog():
         **{
             "uri": CATALOG_URI,
             "warehouse": WAREHOUSE,
+            # PyIceberg defaults to the s3fs FileIO, which is a dependency we
+            # do not have and do not need: pyarrow is already here for the
+            # Arrow handoff, so use its FileIO and keep the image smaller.
+            "py-io-impl": "pyiceberg.io.pyarrow.PyArrowFileIO",
             "s3.endpoint": S3_ENDPOINT,
             "s3.access-key-id": S3_ACCESS_KEY,
             "s3.secret-access-key": S3_SECRET_KEY,
@@ -232,9 +238,15 @@ def _():
         cat.drop_table(ident)
     tbl = cat.create_table(ident, schema=arrow_table.schema)
     tbl.append(arrow_table)
-    n = len(tbl.scan().to_arrow())
-    assert n == arrow_table.num_rows, f"committed {n}, expected {arrow_table.num_rows}"
-    return f"{n:,} rows committed via RestCatalog"
+    # Deliberately NOT verified with tbl.scan().to_arrow(): PyIceberg 0.12's
+    # Avro decoder fails reading Lakekeeper's gzip manifest list. The snapshot
+    # summary is metadata the catalog returns, and Trino does the real
+    # read-back in the next check.
+    snap = tbl.metadata.current_snapshot()
+    assert snap is not None, "append produced no snapshot"
+    added = int(snap.summary.get("added-records", -1))
+    assert added == arrow_table.num_rows, f"snapshot says {added} added rows"
+    return f"{added:,} rows committed, snapshot {snap.snapshot_id}"
 
 
 # ------------------------------------------------------------------- THE GATE
@@ -257,57 +269,6 @@ def _():
     )[0][0]
     assert grain == 5760, f"FX grain (date, from, to) not unique: {grain} distinct of 5,760"
     return "5,760 rows, provenance intact, FX grain unique"
-
-
-# --------------------------------------------- INFORMATIONAL: the road not taken
-print("\n--- OSS-005  DuckDB-direct Iceberg write  [INFORMATIONAL] ---")
-
-duckdb_attached = False
-
-
-@check("OSS-005", "DuckDB ATTACH REST catalog", required=False)
-def _():
-    global duckdb_attached
-    ddb.execute("INSTALL iceberg; LOAD iceberg;")
-    ddb.execute("INSTALL httpfs; LOAD httpfs;")
-    ddb.execute(
-        f"""
-        CREATE OR REPLACE SECRET seaweed (
-            TYPE s3,
-            KEY_ID '{S3_ACCESS_KEY}',
-            SECRET '{S3_SECRET_KEY}',
-            ENDPOINT '{S3_ENDPOINT.removeprefix("http://").removeprefix("https://")}',
-            REGION '{S3_REGION}',
-            URL_STYLE 'path',
-            USE_SSL false
-        )
-        """
-    )
-    # AUTHORIZATION_TYPE 'none' is the whole story of the 2026-12-05 run: the
-    # extension defaults to oauth2 and fails instantly against an unsecured
-    # Lakekeeper. That blocked every DuckDB check -- none were write failures.
-    ddb.execute(
-        f"ATTACH '{WAREHOUSE}' AS lake "
-        f"(TYPE iceberg, ENDPOINT '{CATALOG_URI}', AUTHORIZATION_TYPE 'none')"
-    )
-    found = [r[0] for r in ddb.execute("SHOW DATABASES").fetchall()]
-    assert "lake" in found, f"attach reported no error but 'lake' is absent: {found}"
-    duckdb_attached = True
-    return f"attached warehouse '{WAREHOUSE}'"
-
-
-@check("OSS-005", "DuckDB CREATE TABLE + INSERT", required=False)
-def _():
-    if not duckdb_attached:
-        raise AssertionError("skipped: ATTACH did not succeed")
-    # Only CREATE TABLE + INSERT INTO are ever sanctioned; CREATE OR REPLACE
-    # TABLE is deliberately not relied on.
-    ddb.execute(f"DROP TABLE IF EXISTS lake.{SCHEMA}.{T_DUCKDB}")
-    ddb.execute(f"CREATE TABLE lake.{SCHEMA}.{T_DUCKDB} (id integer, label varchar)")
-    ddb.execute(f"INSERT INTO lake.{SCHEMA}.{T_DUCKDB} VALUES (10, 'ten'), (20, 'twenty')")
-    n = tq(f"SELECT count(*) FROM iceberg.{SCHEMA}.{T_DUCKDB}")[0][0]
-    assert n == 2, f"Trino sees {n} rows of DuckDB's direct write, expected 2"
-    return "2 rows, visible to Trino"
 
 
 # ---------------------------------------------------------------------- verdict
@@ -334,13 +295,6 @@ for label, group in (("required", req), ("informational", inf)):
             mark = "ok  " if n_ok == len(rs) else "no  "
         print(f"    {mark}  {story}  {n_ok}/{len(rs)}")
 
-duckdb_direct_works = all(r["ok"] for r in inf) and bool(inf)
-print(
-    f"\n  DuckDB-direct Iceberg write: "
-    f"{'WORKS' if duckdb_direct_works else 'does not work'} "
-    "(evidence for ADR 0001; not required either way)"
-)
-
 if req_failed:
     print("\nFailed required checks:")
     for r in req_failed:
@@ -349,7 +303,7 @@ if req_failed:
     sys.exit(1)
 
 print(
-    "\nGATE PASSED. DuckDB reads rcd-corp's files, PyIceberg commits them to\n"
+    "\nGATE PASSED. pandas reads rcd-corp's files, PyIceberg commits them to\n"
     "Lakekeeper on SeaweedFS, and Trino reads them back with provenance intact.\n"
     "Record the commit mechanism and the reader choice in\n"
     "docs/adr/0001-file-ingestion-commit-mechanism.md (OSS-008)."

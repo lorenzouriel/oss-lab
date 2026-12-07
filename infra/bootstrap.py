@@ -120,9 +120,16 @@ def ensure_warehouse() -> None:
     step(f"warehouse '{WAREHOUSE}'")
     status, body = request("GET", f"{LAKEKEEPER}/management/v1/warehouse")
     if status == 200:
-        existing = {w["name"] for w in json.loads(body).get("warehouses", [])}
+        existing = {w["name"]: w for w in json.loads(body).get("warehouses", [])}
         if WAREHOUSE in existing:
-            ok("already exists")
+            # Idempotent, but deliberately NOT self-healing: an existing
+            # warehouse keeps the storage profile it was created with. If the
+            # profile below changes, this script will not retrofit it -- drop
+            # the warehouse and re-run, or the change silently has no effect.
+            ok(
+                f"already exists (id {existing[WAREHOUSE].get('id', '?')}); "
+                "storage profile NOT updated -- drop it to change the profile"
+            )
             return
 
     payload = {
@@ -132,10 +139,23 @@ def ensure_warehouse() -> None:
             "bucket": BUCKET,
             "key-prefix": "warehouse",
             "region": REGION,
-            # The four settings SeaweedFS requires.
+            # The settings SeaweedFS requires.
             "flavor": "s3-compat",
             "path-style-access": True,
             "sts-enabled": False,
+            # Measured 2026-12-06: with remote signing ON (the default),
+            # Lakekeeper advertises s3.remote-signing-enabled=true and forces
+            # `py-io-impl: pyiceberg.io.fsspec.FsspecFileIO` in every
+            # load-table response, because only fsspec implements its
+            # S3V4RestSigner. That drags in s3fs and breaks PyIceberg's
+            # append. It also appears to be why DuckDB's direct write got a
+            # 403 on the S3 PUT.
+            #
+            # Remote signing buys nothing here: SeaweedFS has no STS, so
+            # sts-enabled is already false and every engine carries static
+            # keys regardless. Turning it off lets each client sign for
+            # itself with those keys.
+            "remote-signing-enabled": False,
             "endpoint": S3_ENDPOINT,
         },
         "storage-credential": {
