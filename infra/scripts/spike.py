@@ -2,7 +2,7 @@
 """Phase 0 gate. Runs inside the docker network; exits non-zero on failure.
 
   1-5  OSS-004  Trino: CREATE SCHEMA / TABLE / INSERT / MERGE INTO / optimize
-  6    OSS-024  pandas reads a real rcd-corp file from /sources as all-string
+  6    OSS-005  pandas reads a real rcd-corp file from /sources as all-string
   7    OSS-006  PyIceberg commits that Arrow table to the catalog
   8    OSS-007  Trino reads back what PyIceberg committed  <-- THE GATE
 """
@@ -124,7 +124,7 @@ def _():
 
 
 # ------------------------------------------------------ pandas as FILE READER
-print("\n--- OSS-024  pandas reads a real rcd-corp file  [REQUIRED] ---")
+print("\n--- OSS-005  pandas reads a real rcd-corp file  [REQUIRED] ---")
 
 import pandas as pd  # noqa: E402
 import pyarrow as pa  # noqa: E402
@@ -132,7 +132,7 @@ import pyarrow as pa  # noqa: E402
 arrow_table = None
 
 
-@check("OSS-024", "pandas reads fx_rates.csv as all-string")
+@check("OSS-005", "pandas reads fx_rates.csv as all-string")
 def _():
     global arrow_table
 
@@ -211,7 +211,7 @@ def _():
 
 
 # ------------------------------------------------------------------- THE GATE
-print("\n--- OSS-007  Cross-engine visibility  [REQUIRED -- THE GATE] ---")
+print("\n--- OSS-007  Cross-writer visibility  [REQUIRED -- THE GATE] ---")
 
 
 @check("OSS-007", "Trino reads what PyIceberg committed")

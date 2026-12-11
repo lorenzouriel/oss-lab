@@ -55,13 +55,14 @@ make bootstrap              # idempotent
 make spike                  # the gate
 ```
 
-## Three rules
+## Four rules
 
 | Rule | Why |
 |---|---|
 | Never run the scripts from the host | Lakekeeper advertises `http://lakekeeper:8181` in `/v1/config`. Host clients die on DNS. |
 | `sts-enabled: false` | SeaweedFS has no STS. `true` fails warehouse creation. |
 | `remote-signing-enabled: false` | `true` forces `FsspecFileIO` on every client → needs `s3fs`, breaks the writer. |
+| SeaweedFS **≥ 4.x** | 3.80 stores `aws-chunked` uploads with their HTTP chunk framing intact. The manifest Avro starts `706\r`, not `Obj\x01`, and nothing can read it. |
 
 > A warehouse keeps the storage profile it was **created** with. `bootstrap.py`
 > does not retrofit changes — drop and re-run.
