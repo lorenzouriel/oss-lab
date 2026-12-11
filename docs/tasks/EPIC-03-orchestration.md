@@ -38,7 +38,7 @@ additive and off the critical path.
 **Points:** 5 · **Depends on:** OSS-040, OSS-024…026
 
 **Acceptance criteria**
-- [ ] `bronze_files` runs the DuckDB loader for CSV, XLSX and Parquet.
+- [ ] `bronze_files` runs the pandas loader for CSV, XLSX and Parquet.
 - [ ] Executes **inside a container on `rcd-corp_default`**.
 - [ ] `rcd-corp/output` mounted **read-only at `/sources`** (not `/output`).
 - [ ] Publishes an outlet asset.

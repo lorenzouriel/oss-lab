@@ -59,7 +59,7 @@ infra/.env:
 
 core-up: infra/.env check-rcd ## Start the core slice and WAIT until Trino can serve queries
 	$(COMPOSE_CORE) up -d
-	@TRINO_URL=$(TRINO_URL) ./infra/wait_for_trino.sh
+	@TRINO_URL=$(TRINO_URL) ./infra/scripts/wait_for_trino.sh
 
 core-down: ## Stop the core slice (volumes kept)
 	$(COMPOSE_CORE) down

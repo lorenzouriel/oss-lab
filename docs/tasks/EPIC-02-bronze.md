@@ -5,7 +5,7 @@
 ## Goal
 
 Land all **49 tables** into `iceberg.bronze`, append-only with batch provenance, split by engine
-strength: Trino's native connectors for the three databases, DuckDB for the three file formats.
+strength: Trino's native connectors for the three databases, pandas for the three file formats.
 
 Bronze for the databases is built as **dbt-trino models, not raw SQL** — that is what gives
 OpenMetadata one unbroken lineage graph from source column to chart instead of a gap at bronze.
@@ -72,27 +72,29 @@ silver decides what's authoritative. This is what makes `stream`-mode duplicatio
 
 ---
 
-### OSS-024 — Bronze: CSV via DuckDB (3 tables)
+### OSS-024 — Bronze: CSV via pandas (3 tables)
 **Points:** 3 · **Depends on:** OSS-027, OSS-008
 
 **Acceptance criteria**
 - [ ] `fx_rates`, `training_records`, `recruitment_pipeline` → `iceberg.bronze.file_*`.
-- [ ] Read with **`all_varchar=true`**.
+- [ ] Read with **`dtype=str, keep_default_na=False`** (the pandas spelling of `all_varchar`).
 - [ ] `fx_rates` lands 5,760 rows at `demo`.
 
 **Watch out**
 - These files are **deliberately clean** — no injected dirt. Don't build a messiness-handling layer
   that has nothing to handle (fact 7).
 - `fx_rates` has **no `id` column**; natural key is `(date, from_currency, to_currency)` (fact 4).
+- `dtype=str` alone is not enough: without `keep_default_na=False` pandas turns empty strings into
+  `NaN` and the all-varchar guarantee breaks silently (ADR 0001).
 
 ---
 
-### OSS-025 — Bronze: XLSX via DuckDB (2 tables)
+### OSS-025 — Bronze: XLSX via pandas (2 tables)
 **Points:** 3 · **Depends on:** OSS-027, OSS-008
 
 **Acceptance criteria**
 - [ ] `budgets` (180 rows) and `social_ad_spend` → `iceberg.bronze.file_*`.
-- [ ] Read via `read_xlsx` with **`all_varchar=true`**.
+- [ ] Read via `pd.read_excel(..., dtype=str, keep_default_na=False)` (openpyxl engine).
 
 **Watch out**
 - **XLSX type-drift is the real hazard.** `stream` does a read-modify-rewrite, so `date` becomes
@@ -103,7 +105,7 @@ silver decides what's authoritative. This is what makes `stream`-mode duplicatio
 
 ---
 
-### OSS-026 — Bronze: Parquet via DuckDB (6 tables)
+### OSS-026 — Bronze: Parquet via pandas (6 tables)
 **Points:** 5 · **Depends on:** OSS-027, OSS-008
 
 **Acceptance criteria**
@@ -112,8 +114,8 @@ silver decides what's authoritative. This is what makes `stream`-mode duplicatio
 - [ ] Hundreds of small input files land as compacted Iceberg data files.
 
 **Watch out**
-- **The small-file fix comes free**: one glob read → one Iceberg append. Don't write a separate
-  compaction job for this.
+- **The small-file fix comes free**: `glob` the directory, one `pd.concat` of the frames, one Iceberg
+  append. Don't write a separate compaction job for this.
 - `generate` does **not** clear `output/parquet/`, so stale `stream_*.parquet` from old sessions inflate
   counts and cause genuine orphan-FK failures (fact 6). Cleanup is an `rcd-corp` operation:
   `rm -rf output/parquet/*/stream_*.parquet`.
@@ -160,7 +162,7 @@ The contract every bronze table obeys. Build this first — 021–026 all depend
 **Acceptance criteria**
 - [ ] Fixtures committed: a 3-row CSV, a tiny XLSX, and **two** Parquet files.
 - [ ] Fixtures are **truncated slices of rcd-corp's real output**, not hand-written files.
-- [ ] Asserts `all_varchar` applied, provenance columns stamped, `_batch_id` unique per run.
+- [ ] Asserts all-string typing applied, provenance columns stamped, `_batch_id` unique per run.
 - [ ] Asserts the Parquet glob picks up both `data.parquet` **and** `stream_*.parquet`.
 - [ ] Tier 1 — runs with no containers, and with rcd-corp absent.
 
@@ -179,7 +181,7 @@ The contract every bronze table obeys. Build this first — 021–026 all depend
 ### OSS-030 — Declare file-bronze as dbt sources
 **Points:** 2 · **Depends on:** OSS-024…026
 
-File-bronze is written by DuckDB, outside dbt, so it is the one break in the lineage graph.
+File-bronze is written by pandas/PyIceberg, outside dbt, so it is the one break in the lineage graph.
 
 **Acceptance criteria**
 - [ ] `models/bronze/sources.yml` declares all 11 file-derived tables.

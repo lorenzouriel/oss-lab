@@ -30,11 +30,12 @@ matching every Trino document in the corpus.
 ```markdown
 ---
 id: RB-012
-title: DuckDB fails to attach Lakekeeper with an oauth2 error
-component: duckdb          # duckdb|lakekeeper|seaweedfs|trino|dbt|airflow|openmetadata|superset|langfuse|data
+title: Trino cannot read a table PyIceberg committed
+component: seaweedfs       # seaweedfs|lakekeeper|trino|pyiceberg|dbt|airflow|openmetadata|superset|langfuse|data
 severity: blocker
 symptoms:
-  - "AUTHORIZATION_TYPE is 'oauth2', yet no 'secret' was provided"
+  - "Error processing metadata for table"
+  - "Negative size passed to PyBytes_FromStringAndSize"
 ---
 ## Symptom
 ## Root cause
@@ -73,8 +74,14 @@ Source: the Phase 0 findings. These are already-paid-for debugging.
 - [ ] Lakekeeper: `migrate` vs `serve` are separate invocations; one-time
       `POST /management/v1/bootstrap` (400/409 = already done).
 - [ ] Lakekeeper: `sts-enabled: true` fails warehouse creation — SeaweedFS has no STS.
-- [ ] DuckDB: `AUTHORIZATION_TYPE is 'oauth2', yet no 'secret' was provided` → use
-      `AUTHORIZATION_TYPE 'none'`.
+- [ ] SeaweedFS < 4.x: `aws-chunked` uploads stored with HTTP chunk framing intact — manifest Avro
+      begins `706\r` not `Obj\x01`. Trino says `Error processing metadata for table` while
+      `$snapshots` still reads. Upgrade SeaweedFS.
+- [ ] Lakekeeper: `remote-signing-enabled: true` forces `FsspecFileIO` on clients → `No module named
+      's3fs'` → set it `false`.
+- [ ] PyIceberg 0.12: `tbl.scan().to_arrow()` raises
+      `Negative size passed to PyBytes_FromStringAndSize` on Lakekeeper's gzip manifest list → verify
+      via the snapshot summary and read back through Trino.
 - [ ] Lakekeeper: host-run clients die on name resolution because `BASE_URI` is advertised in
       `/v1/config` → run in-network.
 - [ ] Trino: `Retention specified (0.00d) is shorter than the minimum...` → lower min-retention.

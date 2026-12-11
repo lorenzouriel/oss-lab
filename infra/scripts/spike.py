@@ -1,33 +1,10 @@
 #!/usr/bin/env python3
-"""Phase 0 gate: prove the file-ingestion write path into Iceberg on SeaweedFS.
-
-Runs numbered checks and prints one verdict. Exits non-zero if any REQUIRED
-check fails, so `make spike` is usable as a gate (OSS-007).
-
-Must run INSIDE the docker network. Lakekeeper advertises its in-network
-LAKEKEEPER__BASE_URI in /v1/config, so a host-run client follows
-http://lakekeeper:8181 and dies on name resolution. That is a design
-confirmation, not a nuisance: file ingestion belongs in a container, which is
-how it will run as an Airflow task anyway.
-
-REQUIRED -- the architecture we chose (see docs/adr/0001):
+"""Phase 0 gate. Runs inside the docker network; exits non-zero on failure.
 
   1-5  OSS-004  Trino: CREATE SCHEMA / TABLE / INSERT / MERGE INTO / optimize
-  6    OSS-024  pandas reads a REAL rcd-corp file from /sources as all-string
+  6    OSS-024  pandas reads a real rcd-corp file from /sources as all-string
   7    OSS-006  PyIceberg commits that Arrow table to the catalog
   8    OSS-007  Trino reads back what PyIceberg committed  <-- THE GATE
-
-There is exactly ONE query engine in this stack: Trino. File ingestion is
-pandas -> pyarrow -> PyIceberg, a library pipeline inside one task, not a
-second engine attached to the catalog. DuckDB was considered and dropped:
-it brought its own Iceberg extension, an S3 secret, an oauth2 workaround and
-a 403 on commit, to do a job pandas does with no extra moving parts.
-
-Verification of the commit goes through TRINO, not PyIceberg's own reader.
-PyIceberg 0.12's Avro manifest decoder fails on Lakekeeper's gzip-compressed
-manifest list ("Negative size passed to PyBytes_FromStringAndSize"), which
-says nothing about whether the data landed -- and Trino is the engine that
-actually has to read bronze, so it is the honest check.
 """
 from __future__ import annotations
 
@@ -47,15 +24,12 @@ S3_SECRET_KEY = os.environ.get("S3_SECRET_KEY", "lakehouse-secret")
 S3_REGION = os.environ.get("S3_REGION", "local-01")
 WAREHOUSE = os.environ.get("WAREHOUSE_NAME", "lakehouse")
 
-# rcd-corp's output, mounted read-only at /sources (never /output -- ADR 0002).
 SOURCES = os.environ.get("SOURCES_DIR", "/sources")
-# fx_rates is the ideal probe: a real CSV, 5,760 rows, and the table whose
-# rates must never be inverted (fact 10).
 PROBE_CSV = f"{SOURCES}/csv/fx_rates.csv"
 
 SCHEMA = "spike"
 T_TRINO = "trino_written"
-T_BRONZE = "file_fx_rates_probe"   # written by pandas->Arrow->PyIceberg
+T_BRONZE = "file_fx_rates_probe"
 
 BATCH_ID = str(uuid.uuid4())
 results: list[dict] = []
@@ -126,7 +100,6 @@ def _():
 
 @check("OSS-004", "Trino MERGE INTO")
 def _():
-    # The one that matters: silver/gold incremental models depend on it.
     tq(
         f"MERGE INTO iceberg.{SCHEMA}.{T_TRINO} t "
         "USING (VALUES (2, 'TWO'), (4, 'four')) AS s(id, label) ON t.id = s.id "
@@ -142,9 +115,7 @@ def _():
 @check("OSS-004", "Trino optimize + expire_snapshots")
 def _():
     tq(f"ALTER TABLE iceberg.{SCHEMA}.{T_TRINO} EXECUTE optimize")
-    # Default minimum retention is 7 days and Trino rejects anything shorter.
-    # iceberg.properties lowers it to 0s for the lab; this asserts the
-    # override is actually in effect, which lake_maintenance depends on.
+    # Default minimum is 7 days; the lab lowers it to 0s in iceberg.properties.
     tq(
         f"ALTER TABLE iceberg.{SCHEMA}.{T_TRINO} "
         "EXECUTE expire_snapshots(retention_threshold => '0s')"
@@ -171,10 +142,8 @@ def _():
             f"{SOURCES}? Generate it with: rcd-data generate --profile demo "
             "--seed 42 --sink native"
         )
-    # dtype=str is the pandas spelling of all_varchar: it makes bronze immune
-    # to the XLSX type drift in fact 7 and defers every cast to silver.
-    # keep_default_na=False matters -- without it pandas turns empty strings
-    # into NaN and the "everything is a string" guarantee quietly breaks.
+    # keep_default_na=False: otherwise empty strings become NaN and the
+    # all-string guarantee breaks.
     df = pd.read_csv(PROBE_CSV, dtype=str, keep_default_na=False)
     arrow_table = pa.Table.from_pandas(df, preserve_index=False)
 
@@ -182,9 +151,6 @@ def _():
     non_str = {k: v for k, v in types.items() if v != "string"}
     assert not non_str, f"all-string did not hold: {non_str}"
 
-    # Stamp the four provenance columns every bronze table carries (OSS-027).
-    # One loop for all of them, because the real macro stamps 49 tables and
-    # must not become 49 copies.
     n = arrow_table.num_rows
     now = datetime.now(timezone.utc)
     for name, value, typ in (
@@ -211,9 +177,6 @@ def rest_catalog():
         **{
             "uri": CATALOG_URI,
             "warehouse": WAREHOUSE,
-            # PyIceberg defaults to the s3fs FileIO, which is a dependency we
-            # do not have and do not need: pyarrow is already here for the
-            # Arrow handoff, so use its FileIO and keep the image smaller.
             "py-io-impl": "pyiceberg.io.pyarrow.PyArrowFileIO",
             "s3.endpoint": S3_ENDPOINT,
             "s3.access-key-id": S3_ACCESS_KEY,
@@ -224,7 +187,7 @@ def rest_catalog():
     )
 
 
-@check("OSS-006", "PyIceberg append (DuckDB -> Arrow -> commit)")
+@check("OSS-006", "PyIceberg append (pandas -> Arrow -> commit)")
 def _():
     assert arrow_table is not None, "no Arrow table: the reader check failed first"
     cat = rest_catalog()
@@ -232,16 +195,14 @@ def _():
         try:
             cat.create_namespace(SCHEMA)
         except Exception:
-            pass  # Trino already created it in check 1
+            pass
     ident = (SCHEMA, T_BRONZE)
     if cat.table_exists(ident):
         cat.drop_table(ident)
     tbl = cat.create_table(ident, schema=arrow_table.schema)
     tbl.append(arrow_table)
-    # Deliberately NOT verified with tbl.scan().to_arrow(): PyIceberg 0.12's
-    # Avro decoder fails reading Lakekeeper's gzip manifest list. The snapshot
-    # summary is metadata the catalog returns, and Trino does the real
-    # read-back in the next check.
+    # Not tbl.scan().to_arrow(): PyIceberg 0.12's Avro decoder fails on
+    # Lakekeeper's gzip manifest list. Trino does the read-back below.
     snap = tbl.metadata.current_snapshot()
     assert snap is not None, "append produced no snapshot"
     added = int(snap.summary.get("added-records", -1))
@@ -257,7 +218,6 @@ print("\n--- OSS-007  Cross-engine visibility  [REQUIRED -- THE GATE] ---")
 def _():
     n = tq(f"SELECT count(*) FROM iceberg.{SCHEMA}.{T_BRONZE}")[0][0]
     assert n == 5760, f"Trino sees {n} rows, expected 5,760"
-    # Provenance must survive the round trip, and the FX grain must be intact.
     cols = {r[0] for r in tq(f"SHOW COLUMNS FROM iceberg.{SCHEMA}.{T_BRONZE}")}
     for c in ("_source_system", "_source_format", "_ingested_at", "_batch_id"):
         assert c in cols, f"provenance column {c} missing in Trino: {sorted(cols)}"

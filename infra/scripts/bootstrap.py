@@ -1,19 +1,8 @@
 #!/usr/bin/env python3
 """Idempotent bootstrap: S3 bucket, Lakekeeper server, Iceberg warehouse.
 
-Re-running this is a no-op that exits 0 (OSS-003). Must run INSIDE the docker
-network: Lakekeeper advertises its in-network BASE_URI in /v1/config, so a
-host-run client follows http://lakekeeper:8181 and dies on name resolution.
-
-Three things that are easy to get wrong, all learned the hard way:
-
-* ``sts-enabled`` must be **false**. SeaweedFS has no STS/AssumeRole, and
-  leaving it true makes warehouse creation fail when Lakekeeper probes for it.
-  Credential vending is therefore impossible -- every engine carries static keys.
-* The warehouse ``endpoint`` must be the **in-network** address
-  (``http://seaweedfs:8333``), never localhost.
-* Server bootstrap is a one-time ``POST /management/v1/bootstrap``; treat
-  400/409 as already-done rather than an error.
+Runs inside the docker network. infra/README.md has the three settings that
+are load-bearing.
 """
 from __future__ import annotations
 
@@ -76,7 +65,6 @@ def ensure_bucket() -> None:
         aws_access_key_id=ACCESS_KEY,
         aws_secret_access_key=SECRET_KEY,
         region_name=REGION,
-        # SeaweedFS is a path-style gateway, not virtual-hosted-style.
         config=Config(s3={"addressing_style": "path"}, signature_version="s3v4"),
     )
     try:
@@ -109,7 +97,6 @@ def ensure_server_bootstrapped() -> None:
     if status in (200, 201, 204):
         ok("bootstrapped")
     elif status in (400, 409):
-        # The documented already-done signal, not a failure.
         ok(f"already bootstrapped (HTTP {status})")
     else:
         raise SystemExit(f"    !! bootstrap returned {status}: {body}")
@@ -122,10 +109,6 @@ def ensure_warehouse() -> None:
     if status == 200:
         existing = {w["name"]: w for w in json.loads(body).get("warehouses", [])}
         if WAREHOUSE in existing:
-            # Idempotent, but deliberately NOT self-healing: an existing
-            # warehouse keeps the storage profile it was created with. If the
-            # profile below changes, this script will not retrofit it -- drop
-            # the warehouse and re-run, or the change silently has no effect.
             ok(
                 f"already exists (id {existing[WAREHOUSE].get('id', '?')}); "
                 "storage profile NOT updated -- drop it to change the profile"
@@ -139,22 +122,9 @@ def ensure_warehouse() -> None:
             "bucket": BUCKET,
             "key-prefix": "warehouse",
             "region": REGION,
-            # The settings SeaweedFS requires.
             "flavor": "s3-compat",
             "path-style-access": True,
             "sts-enabled": False,
-            # Measured 2026-12-06: with remote signing ON (the default),
-            # Lakekeeper advertises s3.remote-signing-enabled=true and forces
-            # `py-io-impl: pyiceberg.io.fsspec.FsspecFileIO` in every
-            # load-table response, because only fsspec implements its
-            # S3V4RestSigner. That drags in s3fs and breaks PyIceberg's
-            # append. It also appears to be why DuckDB's direct write got a
-            # 403 on the S3 PUT.
-            #
-            # Remote signing buys nothing here: SeaweedFS has no STS, so
-            # sts-enabled is already false and every engine carries static
-            # keys regardless. Turning it off lets each client sign for
-            # itself with those keys.
             "remote-signing-enabled": False,
             "endpoint": S3_ENDPOINT,
         },

@@ -4,8 +4,7 @@
 - **Date:** 2026-12-06
 - **Deciders:** Lorenzo
 - **Supersedes / superseded by:** —
-- **Related:** `docs/adr/0001-file-ingestion-commit-mechanism.md` (not yet written; due at the
-  Phase 0 gate), `PLAN.md § Wiring to rcd-corp`
+- **Related:** [ADR 0001](0001-file-ingestion-commit-mechanism.md), `PLAN.md § Wiring to rcd-corp`
 
 ## Context
 
@@ -23,7 +22,7 @@ work:
 | Main risk | the source landscape can shift under a run | the fork silently drifts from upstream |
 
 The decision had to be made before EPIC-01 writes the compose files, because it determines what
-`compose/docker-compose.core.yml` declares as `external` and whether the DuckDB ingestion container
+`infra/compose.core.yml` declares as `external` and whether the file-ingestion container
 needs a bind mount at all.
 
 ## Decision

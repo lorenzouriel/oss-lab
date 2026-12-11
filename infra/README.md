@@ -1,19 +1,34 @@
 # `infra/`
 
-Everything that stands the lake up. One flat folder on purpose.
+Everything that stands the lake up. Compose and docker at the root, the rest
+in two sub-folders.
 
-## Files
+## Layout
+
+```
+infra/
+├── compose.core.yml      the core slice
+├── Dockerfile            the tooling image
+├── requirements.txt      its deps
+├── env.example           copy → .env (gitignored)
+├── config/               files mounted into containers
+│   ├── seaweedfs-s3.json
+│   └── trino-iceberg.properties
+└── scripts/              what runs in the tooling image
+    ├── bootstrap.py
+    ├── spike.py
+    └── wait_for_trino.sh
+```
 
 | File | Role |
 |---|---|
-| `compose.core.yml` | The `core` slice. Joins rcd-corp's network as external. |
-| `env.example` | Copy → `infra/.env` (gitignored). `make` does it. |
-| `seaweedfs-s3.json` | S3 static identity. Keys must match `.env`. |
-| `trino-iceberg.properties` | Trino's Iceberg catalog. Keys via `${ENV:...}`. |
-| `bootstrap.py` | Bucket → server bootstrap → warehouse. Idempotent. |
-| `spike.py` | Phase 0 gate. Non-zero exit on failure. |
-| `wait_for_trino.sh` | Waits for `"starting":false`, not `/v1/info`. |
-| `Dockerfile` + `requirements.txt` | Image that runs the two scripts. |
+| `compose.core.yml` | Joins rcd-corp's network as external. |
+| `env.example` | `make` copies it to `infra/.env`. |
+| `config/seaweedfs-s3.json` | S3 static identity. Keys must match `.env`. |
+| `config/trino-iceberg.properties` | Trino's Iceberg catalog. Keys via `${ENV:...}`. |
+| `scripts/bootstrap.py` | Bucket → server bootstrap → warehouse. Idempotent. |
+| `scripts/spike.py` | Phase 0 gate. Non-zero exit on failure. |
+| `scripts/wait_for_trino.sh` | Waits for `"starting":false`, not `/v1/info`. |
 
 ## Shape
 
@@ -27,7 +42,7 @@ Everything that stands the lake up. One flat folder on purpose.
                                          │                  │
                                   lakekeeper-pg:5432        │
                                                             │
- bootstrap.py / spike.py  ──────────────────────────────────┘
+ scripts/ in the tooling image ─────────────────────────────┘
    (containers, never the host)
 ```
 
@@ -44,7 +59,7 @@ make spike                  # the gate
 
 | Rule | Why |
 |---|---|
-| Never run these from the host | Lakekeeper advertises `http://lakekeeper:8181` in `/v1/config`. Host clients die on DNS. |
+| Never run the scripts from the host | Lakekeeper advertises `http://lakekeeper:8181` in `/v1/config`. Host clients die on DNS. |
 | `sts-enabled: false` | SeaweedFS has no STS. `true` fails warehouse creation. |
 | `remote-signing-enabled: false` | `true` forces `FsspecFileIO` on every client → needs `s3fs`, breaks the writer. |
 

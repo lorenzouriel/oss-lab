@@ -21,7 +21,7 @@ orchestrated by Airflow, with a LangGraph analyst agent traced by Langfuse.
 | Decision | Choice |
 |---|---|
 | Transform engine | **dbt-trino for silver + gold.** Trino is the only engine that writes silver/gold. |
-| DuckDB's role | **File ingestion only** — CSV/XLSX/Parquet → Iceberg bronze. |
+| File ingestion | **pandas → pyarrow → PyIceberg `append()`** — CSV/XLSX/Parquet → Iceberg bronze. A library in one Airflow task, not a second engine. |
 | Scale target | **`demo` profile** (~200k rows total; largest table `attendance` ≈ 51k). |
 | Source scope | Postgres (16), SQL Server (9), MongoDB (13), CSV (3), XLSX (2), Parquet (6) = **49 tables**. |
 | Out of scope | OTel zone (Loki/Tempo/Prometheus) and JSON/JSONL export. |
@@ -29,7 +29,7 @@ orchestrated by Airflow, with a LangGraph analyst agent traced by Langfuse.
 
 ### Honest caveat on scale
 
-At the `demo` profile the entire dataset fits in a single DuckDB file. This platform is therefore
+At the `demo` profile the entire dataset fits in memory on one machine. This platform is therefore
 *deliberately over-provisioned* for the data — the value is exercising the architecture, the
 governance/lineage layer and the agent, not throughput. Partitioning and compaction are included because
 they are the patterns worth learning, not because 200k rows need them.
@@ -45,10 +45,10 @@ Postgres   (16 OLTP)  ──┐
 SQL Server  (9 ERP)   ──┼── Trino connectors ──▶ dbt-trino ──▶ bronze ──▶ silver ──▶ gold
 MongoDB    (13 docs)  ──┘                                        ▲           (dbt-trino)   │
                                                                  │                         │
-CSV (3) / XLSX (2) / Parquet (6) ── DuckDB ──────────────────────┘                         │
-                                    (read_csv / read_xlsx / glob)                          │
+CSV (3) / XLSX (2) / Parquet (6) ── pandas ──────────────────────┘                         │
+                            (→ pyarrow → PyIceberg.append)                                 │
                                                                                            │
-          Lakekeeper (Iceberg REST catalog) ◀── all engines attach here                    │
+          Lakekeeper (Iceberg REST catalog) ◀── Trino + PyIceberg commit here              │
                                                                                            ▼
 Airflow orchestrates everything                                   Trino ──▶ Superset + LangGraph agent
 OpenMetadata ingests: sources + Trino + dbt artifacts + Superset       Langfuse traces the agent
@@ -56,16 +56,16 @@ OpenMetadata ingests: sources + Trino + dbt artifacts + Superset       Langfuse 
 
 ### Why each component sits where it does
 
-- **Lakekeeper is mandatory, not optional.** DuckDB 2.0 supports full Iceberg writes
-  (`CREATE/DROP TABLE`, `INSERT`, `UPDATE`, `DELETE`, `MERGE INTO`, `ALTER`) **only through an attached
-  REST catalog** — writing to a table read via `iceberg_scan` is unsupported, because the catalog is
-  required to commit metadata. Trino reads/writes the same catalog via `iceberg.catalog.type=rest`.
-  Lakekeeper is the meeting point that makes DuckDB and Trino see one set of tables.
+- **Lakekeeper is mandatory, not optional.** It is the one catalog both writers commit to: Trino via
+  `iceberg.catalog.type=rest`, PyIceberg via `RestCatalog`. A catalog is *required* to commit Iceberg
+  metadata at all, and it is what makes the two writers see one set of tables.
 - **OpenMetadata is *not* the Iceberg catalog.** It is governance/discovery/lineage. Both are needed and
   they are not substitutes — this is the most common way this stack gets mis-designed.
-- **Ingestion splits by engine strength.** DuckDB has no SQL Server or MongoDB reader; Trino has mature
-  connectors for both. Trino cannot read XLSX and handles messy CSV poorly; DuckDB's `read_xlsx` /
-  `read_csv` / Parquet globbing are best-in-class. Each engine takes only what it is good at.
+- **There is exactly one query engine: Trino.** It has mature Postgres, SQL Server and MongoDB
+  connectors and is the only surface dbt, Superset and the agents talk to. It cannot read XLSX, so files
+  are read by a **library** — `pandas.read_csv` / `read_excel` / `read_parquet`, handed to PyIceberg as
+  Arrow. DuckDB was dropped: nothing ever queried it, so a second catalog-attached engine was cost
+  without benefit (ADR 0001).
 - **Bronze for the 3 databases is built as dbt-trino models**, not raw SQL, so lineage is unbroken from
   source column → bronze → silver → gold → chart in one dbt graph. Only file-bronze sits outside dbt.
 
@@ -145,18 +145,15 @@ Three unknowns, in order of risk. Timebox each; do not build infrastructure arou
    `endpoint: http://seaweedfs-s3:8333`, `region: local-01`, static `access-key` credential.
 2. **Trino → Iceberg write.** `CREATE TABLE`, `INSERT`, `MERGE INTO`, `ALTER TABLE ... EXECUTE optimize`,
    read back. Expected to be solid — Trino has the most mature Iceberg writer in the stack.
-3. **DuckDB → Iceberg write (the one real unknown).** `ATTACH` Lakekeeper, `CREATE TABLE`, `INSERT INTO`,
-   then confirm **Trino sees the same table**. Only append ops are needed, so the risky
-   `CREATE OR REPLACE TABLE` path is never exercised.
-   - **Fallback if this misbehaves:** DuckDB reads → Arrow → **PyIceberg** `table.append(arrow_table)`
-     against the same REST catalog, inside one Airflow task. Keeps DuckDB's reader strength and swaps only
-     the commit mechanism. Decide here, not later.
+3. **File → Iceberg write (the one real unknown).** pandas reads a real rcd-corp file, hands it to
+   PyIceberg as Arrow, `table.append()` commits to the same REST catalog, then confirm **Trino sees the
+   same table** with provenance columns and grain intact. Only append is needed.
 4. **dbt-trino** `dbt run` of one trivial model into `iceberg.silver`.
 
 ### Findings from a partial spike run (2026-12-05)
 
 A first pass of this spike was built and executed against the real stack
-(SeaweedFS 3.80, Lakekeeper `catalog:latest`, Trino 476, DuckDB 2.0.1, PyIceberg 0.12.0).
+(SeaweedFS 3.80, Lakekeeper v0.15.1, Trino 476, PyIceberg 0.12.0).
 Verdict was 5/10 checks; the five failures were all configuration, not design. Carry these into
 the rebuild so they aren't rediscovered:
 
@@ -172,12 +169,12 @@ the rebuild so they aren't rediscovered:
 
 **Required corrections — fold into the build:**
 
-3. **DuckDB's `ATTACH` needs `AUTHORIZATION_TYPE 'none'`.** The `iceberg` extension defaults to
-   `oauth2` and fails immediately against an unsecured Lakekeeper with:
-   `AUTHORIZATION_TYPE is 'oauth2', yet no 'secret' was provided`. So:
-   `ATTACH 'lakehouse' AS lake (TYPE iceberg, URI '...', AUTHORIZATION_TYPE 'none');`
-   This blocked every DuckDB check, so it was never a write-capability failure.
-4. **DuckDB and PyIceberg must run *inside* the Docker network.** Lakekeeper advertises its
+3. **`remote-signing-enabled` must be `false` on the warehouse.** Left `true` (the default),
+   Lakekeeper returns `s3.signer: S3V4RestSigner` and forces
+   `py-io-impl: pyiceberg.io.fsspec.FsspecFileIO` on every client, because only fsspec implements that
+   signer — which drags in `s3fs` and breaks PyIceberg's writer. It buys nothing: SeaweedFS has no STS,
+   so every client already holds static keys and can sign for itself.
+4. **PyIceberg must run *inside* the Docker network.** Lakekeeper advertises its
    `LAKEKEEPER__BASE_URI` (`http://lakekeeper:8181`) in its `/v1/config` response, so a host-run client
    follows that hostname and dies on name resolution. This is a **design confirmation, not just a
    nuisance**: the file-ingestion step belongs in a container on `rcd-corp_default`, which is exactly how
@@ -225,7 +222,7 @@ Each phase ships with its tests; see **Testing strategy** for what each tier con
 |---|---|---|
 | 0 | Spike (blocking) | manual gate: cross-engine read/write proof |
 | 1 | `compose/core`: SeaweedFS, Lakekeeper(+PG), Trino w/ 4 catalogs; `bronze`/`silver`/`gold` namespaces | `docker compose config -q`; Trino catalog connectivity smoke |
-| 2 | Bronze: dbt-trino models for PG/MSSQL/Mongo + DuckDB loader for CSV/XLSX/Parquet (49 tables) | `test_file_loader.py` on fixtures; `dbt build --empty`; bronze row-count singular test |
+| 2 | Bronze: dbt-trino models for PG/MSSQL/Mongo + pandas loader for CSV/XLSX/Parquet (49 tables) | `test_file_loader.py` on fixtures; `dbt build --empty`; bronze row-count singular test |
 | 3 | Airflow DAGs + asset dependencies | `test_dag_integrity.py`, `test_dag_structure.py`, `make smoke` |
 | 4 | dbt silver — conformed dims/facts, FX normalization | **the full cross-store FK suite**, business-key uniqueness, all 7 unit tests, severity triage |
 | 5 | dbt gold marts + Superset dashboards | gold↔silver reconciliation, single-currency test, model contracts |
@@ -247,9 +244,9 @@ Each phase ships with its tests; see **Testing strategy** for what each tier con
 - **Append-only with batch provenance.** Each run lands a full snapshot tagged with a new `_batch_id`.
   This is what makes the `stream` duplication problem tractable: bronze keeps everything, silver decides.
 - Partition by `days(_ingested_at)` — exercises the pattern even though demo volumes don't need it.
-- **CSV/XLSX read as `all_varchar=true`**, cast in silver. This makes bronze immune to the XLSX type-drift
+- **CSV/XLSX read all-string** (`dtype=str, keep_default_na=False`), cast in silver. This makes bronze immune to the XLSX type-drift
   in fact 7 rather than inheriting it.
-- **Parquet small-file fix comes free:** DuckDB reads the whole glob
+- **Parquet small-file fix comes free:** pandas reads the whole glob
   `output/parquet/<table>/*.parquet` in one pass → one Iceberg append → hundreds of `stream_*.parquet`
   files land as compacted data.
 - Trino's MongoDB connector infers schema by sampling into a `_schema` collection; because Mongo docs are
@@ -406,8 +403,8 @@ Use `from airflow.dag_processing.dagbag import DagBag` — this moved package in
 `test_dag_structure.py` — `assert_dag_dict_equal({task_id: [downstream...]}, dag)` per DAG, pinning the
 dependency graph.
 
-`tests/ingestion/test_file_loader.py` — pure pytest over the DuckDB loader against **small fixture files
-committed to the repo** (a 3-row CSV, a tiny XLSX, two `.parquet` files). Asserts `all_varchar` typing is
+`tests/ingestion/test_file_loader.py` — pure pytest over the pandas loader against **small fixture files
+committed to the repo** (a 3-row CSV, a tiny XLSX, two `.parquet` files). Asserts all-string typing is
 applied, `_source_*`/`_batch_id` columns are stamped, `_batch_id` is unique per run, and the Parquet glob
 picks up **both** `data.parquet` and `stream_*.parquet`.
 
@@ -510,7 +507,7 @@ oss-lab/
     trino/etc/catalog/{iceberg,postgres,sqlserver,mongodb}.properties
     superset/superset_config.py
     openmetadata/ingestion/*.yaml
-  ingestion/files/     load_{csv,xlsx,parquet}.sql  run.py     # DuckDB
+  ingestion/files/     run.py  readers.py                      # pandas -> pyarrow -> PyIceberg
   dbt/  dbt_project.yml profiles.yml packages.yml   # dbt_utils, dbt_expectations
         models/{bronze,silver,gold}/                # schema.yml carries data + unit tests
         macros/  tests/                             # tests/ = singular tests
@@ -542,7 +539,7 @@ Two couplings, both read-only:
    `external` to reach `rcd_postgres:5432`, `rcd_sqlserver:1433`, `rcd_mongodb:27017`.
    rcd-corp must be up first.
 2. **Files** — bind-mount `~/Workspace/Projects/labs/rcd-corp/output` **read-only at `/sources`**
-   (not `/output` — the path should say it is read, never written) into the DuckDB ingestion
+   (not `/output` — the path should say it is read, never written) into the file-ingestion
    container.
 
 Source data is produced over there, not here:
@@ -577,13 +574,13 @@ Never needs to be all-up at once.
 
 End-to-end acceptance, beyond the automated tiers above:
 
-1. **Phase 0 gate (blocking):** a table created by DuckDB is readable by Trino and vice versa. If it
-   fails, switch to the PyIceberg fallback before building anything else.
+1. **Phase 0 gate (blocking):** a table PyIceberg commits is readable by Trino, with provenance
+   columns and grain intact. `make spike` is that gate and exits non-zero on failure.
 2. **`make test`** green — tier 1 + tier 2, no source data required.
 3. **`make test-dbt`** green against live `demo` data — the cross-store FK suite is the real signal here.
    Expect the Parquet row-count test to *warn* until `rm -rf output/parquet/*/stream_*.parquet` is run in
    `rcd-corp`; confirm it goes quiet afterwards, which proves the test discriminates artifact from bug.
-4. **Cross-engine agreement:** the same aggregate computed in Trino and in DuckDB over one Iceberg table.
+4. **Cross-writer agreement:** a bronze table PyIceberg wrote and a silver table dbt-trino wrote reconcile on the same aggregate.
 5. **Lineage:** in OpenMetadata, trace `customers.id` in Postgres → bronze → silver → gold → a Superset
    chart, and confirm dbt test results appear alongside it.
 6. **Superset:** one dashboard per gold mart rendering off `iceberg.gold`.

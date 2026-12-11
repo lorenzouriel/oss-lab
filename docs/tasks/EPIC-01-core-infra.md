@@ -21,7 +21,7 @@ rather than being bolted on at the end.
 
 **Watch out**
 - `core-up` must wait on Trino's `"starting":false` flag, not just `/v1/info` — Trino answers that
-  endpoint well before it can serve queries. Put the wait in `scripts/wait_for_trino.sh`, not inline in
+  endpoint well before it can serve queries. Put the wait in `infra/scripts/wait_for_trino.sh`, not inline in
   the Makefile, so the shell stays readable.
 
 ---

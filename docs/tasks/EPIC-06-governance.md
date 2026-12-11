@@ -79,7 +79,7 @@ Where the real lineage comes from.
 ### OSS-095 — Stitch file-bronze lineage
 **Points:** 3 · **Depends on:** OSS-093
 
-File-bronze is written by DuckDB outside dbt, so it is the one manual stitch in the graph.
+File-bronze is written by pandas/PyIceberg outside dbt, so it is the one manual stitch in the graph.
 
 **Acceptance criteria**
 - [ ] The 11 file-derived bronze tables show an upstream edge to their source file.
