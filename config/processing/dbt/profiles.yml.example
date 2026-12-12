@@ -1,0 +1,30 @@
+# dbt-duckdb profile template. Copy to profiles.yml (gitignored) or mount it
+# into the dbt container at ~/.dbt/profiles.yml.
+rcd_lakehouse:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      path: /data/dbt/rcd_lakehouse.duckdb
+      threads: 4
+      extensions:
+        - httpfs
+        - iceberg
+      settings:
+        s3_endpoint: "{{ env_var('S3_ENDPOINT_HOSTPORT') }}"
+        s3_use_ssl: "false"
+        s3_url_style: "path"
+      secrets:
+        - type: s3
+          region: "{{ env_var('S3_REGION') }}"
+          key_id: "{{ env_var('S3_ACCESS_KEY') }}"
+          secret: "{{ env_var('S3_SECRET_KEY') }}"
+      # Attaching the SeaweedFS Iceberg REST Catalog is an open integration test:
+      # table creation, incremental writes, schema evolution and concurrent
+      # commits must all be proven before Silver depends on it (PLAN.md 7.3, 18).
+      # attach:
+      #   - path: "{{ env_var('LAKEHOUSE_BUCKET') }}"
+      #     type: iceberg
+      #     alias: iceberg
+      #     options:
+      #       endpoint: "{{ env_var('ICEBERG_REST_URI') }}"

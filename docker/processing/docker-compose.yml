@@ -1,0 +1,14 @@
+# Layer: processing - orchestration and transformation (PLAN.md 7)
+# Phase 4 adds: airflow-postgres, airflow-scheduler, airflow-webserver,
+#   airflow-init and the dbt runner (dbt + DuckDB against the Iceberg catalog).
+# Mounts: ../../dags, ../../dbt, ../../ingestion, ../../config/processing/airflow,
+#   ../../config/processing/dbt.
+name: rcd-processing
+
+networks:
+  rcd-processing:
+    external: true
+  rcd-backbone:
+    external: true
+  rcd-proxy:
+    external: true

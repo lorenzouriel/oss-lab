@@ -1,0 +1,13 @@
+# Layer: governance - metadata, lineage and classification (PLAN.md 10)
+# Phase 5 adds: openmetadata-server, openmetadata-db, opensearch,
+#   openmetadata-ingestion. Confirm the database and search dependencies first
+#   (PLAN.md 18, 20).
+name: rcd-governance
+
+networks:
+  rcd-governance:
+    external: true
+  rcd-backbone:
+    external: true
+  rcd-proxy:
+    external: true

@@ -1,0 +1,51 @@
+name: rcd_lakehouse
+version: 1.0.0
+config-version: 2
+
+profile: rcd_lakehouse
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+target-path: "target"
+clean-targets: ["target", "dbt_packages"]
+
+vars:
+  # Bronze is written by the ingestion services, not by dbt; dbt reads it as a source.
+  bronze_database: iceberg
+  bronze_schema: bronze
+
+models:
+  rcd_lakehouse:
+    # Silver and Gold are organized by business domain (PLAN.md 4.2).
+    silver:
+      +schema: silver
+      +materialized: incremental
+      sales_commerce: {}
+      finance: {}
+      marketing: {}
+      customer_engagement: {}
+      inventory_supply_chain: {}
+      hr_people: {}
+      manufacturing: {}
+      digital_telemetry: {}
+    gold:
+      +schema: gold
+      +materialized: table
+      sales_commerce: {}
+      finance: {}
+      marketing: {}
+      customer_engagement: {}
+      inventory_supply_chain: {}
+      hr_people: {}
+      manufacturing: {}
+      digital_telemetry: {}
+    bronze:
+      # Source declarations and Bronze structural tests only - no materializations.
+      +materialized: ephemeral
+
+tests:
+  rcd_lakehouse:
+    # A failing Silver or Gold test must stop dependent Gold publication (PLAN.md 8.2).
+    +severity: error

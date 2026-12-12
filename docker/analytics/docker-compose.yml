@@ -1,0 +1,12 @@
+# Layer: analytics - query engine and BI (PLAN.md 9)
+# Phase 2 adds: trino (coordinator; catalogs from config/analytics/trino/catalog/).
+# Phase 5 adds: superset, superset-postgres, superset-redis, superset-init.
+name: rcd-analytics
+
+networks:
+  rcd-analytics:
+    external: true
+  rcd-backbone:
+    external: true
+  rcd-proxy:
+    external: true

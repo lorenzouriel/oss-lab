@@ -1,0 +1,13 @@
+# Layer: ingestion - CDC transport and telemetry collection (PLAN.md 5.2, 5.5)
+# Phase 2 adds: kafka, kafka-connect (Debezium connectors from
+#   config/ingestion/kafka-connect/connectors/).
+# Phase 3 adds: cdc-sink, mongo-extract, file-ingest and otel-sink services
+#   built from ../../ingestion (see ingestion/README.md).
+# Phase 6 adds: otel-collector (routes to Kafka and to the observability stack).
+name: rcd-ingestion
+
+networks:
+  rcd-ingestion:
+    external: true
+  rcd-backbone:
+    external: true

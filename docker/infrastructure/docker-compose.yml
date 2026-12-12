@@ -1,0 +1,53 @@
+# Layer: infrastructure - reverse proxy and object storage (PLAN.md 6.1, 11.5)
+name: rcd-infrastructure
+
+services:
+  traefik:
+    image: ${TRAEFIK_IMAGE}
+    container_name: rcd_traefik
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ../../config/infrastructure/traefik/dynamic:/etc/traefik/dynamic:ro
+      - ../../config/infrastructure/traefik/certs:/certs:ro
+    command:
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--providers.docker.network=rcd-proxy"
+      - "--providers.file.directory=/etc/traefik/dynamic"
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.web.http.redirections.entrypoint.to=websecure"
+      - "--entrypoints.web.http.redirections.entrypoint.scheme=https"
+      - "--entrypoints.websecure.address=:443"
+      - "--entrypoints.websecure.http.tls=true"
+      - "--api.dashboard=true"
+      - "--api.insecure=false"
+      - "--log.level=INFO"
+      - "--accesslog=true"
+      - "--metrics.prometheus=true"
+    networks:
+      - rcd-proxy
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.dashboard.rule=Host(`${TRAEFIK_DASHBOARD_HOST}`)"
+      - "traefik.http.routers.dashboard.entrypoints=websecure"
+      - "traefik.http.routers.dashboard.service=api@internal"
+      - "traefik.http.routers.dashboard.tls=true"
+      - "traefik.http.routers.dashboard.middlewares=dashboard-auth@docker"
+      - "traefik.http.middlewares.dashboard-auth.basicauth.users=${TRAEFIK_DASHBOARD_AUTH}"
+
+  # Phase 2 adds here: seaweedfs-master, seaweedfs-volume, seaweedfs-filer,
+  # seaweedfs-s3 (S3 gateway + Iceberg REST Catalog).
+  # Volumes: seaweedfs-master, seaweedfs-volume, seaweedfs-filer.
+  # Networks: rcd-backbone (+ rcd-proxy for the filer UI only).
+
+networks:
+  rcd-proxy:
+    external: true
+  rcd-backbone:
+    external: true

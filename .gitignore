@@ -1,0 +1,42 @@
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+secrets/*
+!secrets/.gitignore
+
+# Local data, volumes and ingested files
+data/*
+!data/.gitignore
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# dbt
+dbt/target/
+dbt/dbt_packages/
+dbt/logs/
+profiles.yml
+
+# Airflow
+dags/__pycache__/
+airflow.db
+airflow-webserver.pid
+
+# TLS material
+config/infrastructure/traefik/certs/*
+!config/infrastructure/traefik/certs/.gitignore
+*.pem
+*.key
+*.crt
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/

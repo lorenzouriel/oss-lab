@@ -1,0 +1,12 @@
+# Layer: observability - operational telemetry (PLAN.md 12)
+# Not one of the five folders listed in PLAN.md 11.4; split out because Phase 6
+# deploys and operates it independently of the Lakehouse data path.
+# Phase 6 adds: prometheus, grafana, loki, tempo (the OTel Collector itself
+#   lives in docker/ingestion, since it also feeds Kafka).
+name: rcd-observability
+
+networks:
+  rcd-backbone:
+    external: true
+  rcd-proxy:
+    external: true
