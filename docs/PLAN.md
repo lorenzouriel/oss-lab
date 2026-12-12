@@ -135,9 +135,10 @@ stitched. Authoritative tested set (`rcd_data/tests/test_referential_integrity.p
 
 ---
 
-## Phase 0 — De-risking spike (do this first, nothing else until it passes)
+## Phase 0 — De-risking spike `[PASSED 2026-12-11, 8/8]`
 
-Three unknowns, in order of risk. Timebox each; do not build infrastructure around an unproven write path.
+Three unknowns, in order of risk. All three are now closed — see **Outcome** below. Kept here because
+the next person needs to know what was asked, not just what came back.
 
 1. **SeaweedFS + Lakekeeper.** SeaweedFS's S3 gateway has **no STS/AssumeRole**, so credential vending is
    off the table. Create the warehouse via Lakekeeper's management API with:
@@ -150,12 +151,23 @@ Three unknowns, in order of risk. Timebox each; do not build infrastructure arou
    same table** with provenance columns and grain intact. Only append is needed.
 4. **dbt-trino** `dbt run` of one trivial model into `iceberg.silver`.
 
-### Findings from a partial spike run (2026-12-05)
+### Outcome — gate PASSED 2026-12-11, 8/8
 
-A first pass of this spike was built and executed against the real stack
-(SeaweedFS 3.80, Lakekeeper v0.15.1, Trino 476, PyIceberg 0.12.0).
-Verdict was 5/10 checks; the five failures were all configuration, not design. Carry these into
-the rebuild so they aren't rediscovered:
+`make spike` is green and idempotent (two consecutive 8/8 runs). The mechanism is recorded in
+[ADR 0001](adr/0001-file-ingestion-commit-mechanism.md). Measured stack:
+**SeaweedFS 4.57, Lakekeeper v0.15.1, Trino 476, PyIceberg 0.12.0, pandas 2.3.3**.
+
+| Run | Verdict | What moved |
+|---|---|---|
+| 2026-12-05 | 5/10 | Trino → Iceberg fully proven; `sts-enabled: false` accepted. All 5 failures config. |
+| 2026-12-11 (a) | 7/8 | `remote-signing-enabled: false` unblocked PyIceberg's writer; Trino still could not read the result. |
+| 2026-12-11 (b) | **8/8** | SeaweedFS 3.80 → 4.57. Every stored object now carries correct magic bytes. |
+
+**Settled by measurement, with the whole stack up:** total RAM **3,337 MiB of 7,504** (44%), Trino
+**1.28 GiB of its 2.5 GiB limit**. So finding 6's open question is closed — 2.5 GB for Trino is
+enough, Docker's allocation needs no raising, and rcd-corp's OTel zone can stay up.
+
+The findings below are kept because they are the traps, not the verdict:
 
 **Confirmed working — the plan's core assumptions hold:**
 
@@ -193,21 +205,34 @@ the rebuild so they aren't rediscovered:
    rcd-corp's 8 infrastructure containers measure **1.4 GiB** in total (SQL Server 811 MB is most of
    it; Postgres 45 MB and the whole OTel zone ~350 MB are minor), leaving **~5.9 GiB for oss-lab**.
    The plan's `core` slice as budgeted — Trino 4 GB + SeaweedFS 1 GB + Lakekeeper 0.5 GB + its
-   Postgres 0.5 GB = 6 GB — therefore **does not fit alongside rcd-corp**. Two ways out, decide at
-   EPIC-01: raise Docker Desktop's memory allocation (the host has headroom, so this is the real fix),
-   or cut Trino's `mem_limit` to ~2.5 GB and accept a smaller heap. Also free ~350 MB any time by
-   stopping rcd-corp's OTel zone (`loki`, `tempo`, `prometheus`, `grafana`) — oss-lab ingests none of
-   it. **Check `docker info`'s `MemTotal`, never `free -g`, when sizing anything here.**
+   Postgres 0.5 GB = 6 GB — therefore **does not fit alongside rcd-corp**. **Resolved 2026-12-11:**
+   Trino's `mem_limit` is **2,560m**, and the whole stack measures 3,337 MiB of 7,504 in use — so no
+   Docker reallocation is needed and the OTel zone can stay up. Stopping it still frees ~350 MB if a
+   later profile needs the room. **Check `docker info`'s `MemTotal`, never `free -g`, when sizing
+   anything here.**
 7. **SeaweedFS needs `-ip.bind=0.0.0.0`** alongside `-ip=seaweedfs`. `-ip` sets both the advertised *and*
    the bound address, so without the bind flag every `localhost` healthcheck inside the container gets
    connection-refused forever. Also probe the master (`:9333/cluster/status`), not the S3 port — S3
    correctly answers `403` until a request is signed, and `wget --spider` treats `403` as failure.
-8. **RAM is the binding constraint, not CPU** (16 cores). The ~7.3 GB figure here is Docker's VM
-   total, not host free memory — see finding 6, which supersedes the sizing below. The `core` slice
-   was assumed to fit comfortably (~1 GB SeaweedFS + 0.5 GB Lakekeeper + 0.5 GB PG + 4 GB Trino), but OpenSearch
-   (OpenMetadata) and ClickHouse (Langfuse) cannot be up at the same time as Airflow. The compose-profile
-   split is a hard requirement here, not a convenience. Trino's image derives heap from
+8. **RAM is the binding constraint, not CPU** (16 cores). The 7.33 GiB figure is Docker's VM total,
+   not host free memory — see finding 6. `core` + rcd-corp measures 3,337 MiB, leaving ~4.1 GiB, but
+   OpenSearch (OpenMetadata) and ClickHouse (Langfuse) still cannot be up at the same time as Airflow.
+   The compose-profile split is a hard requirement, not a convenience. Trino's image derives heap from
    `MaxRAMPercentage`, so the container `mem_limit` **is** the heap control.
+9. **SeaweedFS must be ≥ 4.x.** On 3.80 an `aws-chunked` upload is stored **with its HTTP chunk
+   framing intact** — the manifest Avro begins `706\r` instead of `Obj\x01` — and neither Trino nor
+   PyIceberg can read it back. Symptom: Trino says `Error processing metadata for table` while
+   `SELECT * FROM "<table>$snapshots"` still works, because that metadata comes inline from Lakekeeper
+   and only the S3-resident Avro is corrupt. **Check the object's first four bytes before suspecting
+   Iceberg.**
+10. **Lakekeeper's `remote-signing-enabled` must be `false`.** Left `true` (the default), every
+   load-table response carries `s3.signer: S3V4RestSigner` and forces
+   `py-io-impl: pyiceberg.io.fsspec.FsspecFileIO` on the client, which needs `s3fs` and breaks the
+   writer. It buys nothing: SeaweedFS has no STS, so every client already holds static keys.
+11. **PyIceberg 0.12 cannot read back what it wrote here.** `tbl.scan().to_arrow()` raises
+   `Negative size passed to PyBytes_FromStringAndSize` on Lakekeeper's gzip manifest list. Verify an
+   append with the snapshot summary's `added-records` and read back through **Trino** — which is the
+   honest check anyway, since Trino is what reads bronze.
 
 > Note: `rcd_streamer` was running during this spike, actively appending. Stop it before any row-count
 > reconciliation work, or fact 2's duplicate-UUID behaviour will be indistinguishable from a pipeline bug.

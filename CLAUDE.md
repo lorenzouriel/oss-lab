@@ -157,12 +157,22 @@ endpoint well before it can serve queries. Put the wait in `infra/scripts/wait_f
 Five files: `infra/compose.{core,orchestration,bi,gov,ai}.yml`. ~23 containers on top of
 rcd-corp's 8.
 
-**The budget is Docker's VM, not the host.** `docker info` reports **7.33 GiB total** here while the
-host has 30 GB — Docker Desktop runs a fixed-size VM, so `free -g` tells you nothing useful. Measured
-2026-12-06: rcd-corp's stack is **1.4 GiB** (SQL Server 811 MB is most of it), leaving ~5.9 GiB. The
-`core` slice as budgeted (Trino 4 GB + SeaweedFS 1 GB + Lakekeeper 0.5 + PG 0.5 = 6 GB) **does not
-fit alongside it** — raise Docker's allocation or cut Trino to ~2.5 GB, decided at EPIC-01
-(`PLAN.md` spike finding 6). Stopping rcd-corp's OTel zone frees ~350 MB; oss-lab ingests none of it.
+**The budget is Docker's VM, not the host.** `docker info` reports **7.33 GiB total** (7,504 MiB)
+here while the host has 30 GB — Docker Desktop runs a fixed-size VM, so `free -g` tells you nothing
+useful. Measured 2026-12-11 with `core` + rcd-corp both up:
+
+| | Limit | In use |
+|---|---|---|
+| Trino | 2,560m | 1.28 GiB |
+| SeaweedFS | 768m | 204 MiB |
+| Lakekeeper + its PG | 512m + 256m | 183 MiB |
+| rcd-corp (8 containers) | — | 1.61 GiB (SQL Server 1.09 GiB) |
+| **total** | | **3,337 MiB — 44%** |
+
+The plan's original budget (Trino 4 GB + SeaweedFS 1 GB + Lakekeeper 0.5 + PG 0.5 = 6 GB) would not
+have fitted. **Trino at 2,560m is the settled answer** — it uses half its limit, so Docker needs no
+reallocation and rcd-corp's OTel zone can stay up. Stopping that zone still frees ~350 MB if a later
+profile needs it; oss-lab ingests none of it.
 
 **`gov` (OpenSearch) and `ai` (ClickHouse + pgvector) cannot both be up, and neither comfortably
 alongside Airflow.** Cycling
@@ -253,8 +263,11 @@ Full list: `docs/PLAN.md § Critical source facts` (facts 1–14). The ones that
 
 ## Hard-won infrastructure findings (spike, 2026-12-05)
 
-The code was lost to `git clean`, but the answers are known. Trino → Iceberg worked completely,
-including `MERGE INTO` (which silver/gold incremental models depend on).
+`make spike` passes **8/8** and is idempotent (two consecutive runs). Trino → Iceberg works
+completely, including `MERGE INTO`, which silver/gold incremental models depend on. Measured stack:
+SeaweedFS 4.57, Lakekeeper v0.15.1, Trino 476, PyIceberg 0.12.0, pandas 2.3.3. RAM with everything
+up: **3,337 MiB of 7,504** (44%), Trino 1.28 of its 2.5 GiB limit — so Trino at 2.5 GB is settled and
+Docker's allocation needs no raising.
 
 - **SeaweedFS has no STS/AssumeRole.** Credential vending is impossible — every engine carries static
   keys. The Lakekeeper storage profile needs `type: s3`, `flavor: s3-compat`,
