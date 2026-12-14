@@ -1,6 +1,8 @@
 # Layer: ingestion - CDC transport and telemetry collection (PLAN.md 5.2, 5.5)
 # Phase 3 adds: cdc-sink, mongo-extract, file-ingest and otel-sink services built
 #   from ../../ingestion (see ingestion/README.md).
+# The OTel Collector lives here, not in docker/observability, because it feeds
+# Kafka as well as the operational backends (PLAN.md 5.5).
 name: rcd-ingestion
 
 services:
@@ -79,6 +81,34 @@ services:
       - rcd-backbone
       # Phase 3: add rcd-corp_default (external) here so Debezium can reach
       # rcd_postgres / rcd_sqlserver / rcd_mongodb by container name.
+
+  otel-collector:
+    image: ${OTEL_COLLECTOR_IMAGE}
+    container_name: rcd_lake_otel_collector
+    restart: unless-stopped
+    mem_limit: ${OTEL_COLLECTOR_MEM_LIMIT}
+    command: ["--config=/etc/otelcol/config.yaml"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS}
+      KAFKA_TELEMETRY_TOPIC_PREFIX: ${KAFKA_TELEMETRY_TOPIC_PREFIX}
+      # Kafka 4.x refuses clients below 2.1, so this cannot be the exporter
+      # README's 2.0.0 example value.
+      KAFKA_PROTOCOL_VERSION: ${KAFKA_PROTOCOL_VERSION}
+    volumes:
+      - ../../config/ingestion/otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
+    healthcheck:
+      test: ["CMD", "/otelcol-contrib", "--version"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - rcd-ingestion
+      # Loki, Tempo and Prometheus are reachable here.
+      - rcd-backbone
 
 volumes:
   kafka-data:

@@ -115,6 +115,10 @@ ingestion invariants (PLAN.md 4.3, 5.2) — see [ingestion/README.md](ingestion/
 | Airflow 3 needs `dag-processor` as its own service, even locally; `webserver` is now `api-server`. | verified 2026-12-13 |
 | `root` cannot run the `airflow` CLI in `apache/airflow` (the venv belongs to uid 50000), and a fresh named volume is root-owned - so a separate non-airflow container has to chown it before init can write. | verified 2026-12-13 |
 | `apache/superset` ships **no database drivers at all**, not even `psycopg2` for its own metadata DB. Building a derived image that installs them is the supported path - see `docker/analytics/superset.Dockerfile`. Its venv is `/app/.venv`, so install with `/app/.venv/bin/pip`. | verified 2026-12-13 |
+| Collector config: **quote every `${env:...}`**. Unquoted, `brokers: [${env:...}]` expands to `[kafka:9092]`, which YAML reads as a map inside a sequence - the error is the unhelpful `retrieved value (type=string) cannot be used as a Conf`. | verified 2026-12-13 |
+| The Kafka exporter **requires** `protocol_version`, and Kafka 4.x refuses clients below 2.1 - so the README's `2.0.0` example will not do; we use `3.6.0`. | verified 2026-12-13 |
+| `prometheusremotewrite` needs `--web.enable-remote-write-receiver` on Prometheus; without it metrics are dropped at the receiver. | verified 2026-12-13 |
+| Loki indexes **only** `service_name` from OTLP by default; other resource attributes arrive as structured metadata, so they must be filtered after the stream selector (`{service_name=~".+"} \| rcd_probe="x"`), not inside it. Promote one with `limits_config.otlp_config` if it needs indexing. | verified 2026-12-13 |
 
 This working tree was destroyed twice by `git clean -fdx` before the restart. Never run or suggest
 it here, and commit a scaffold the moment it exists.

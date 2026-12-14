@@ -6,7 +6,7 @@ Each folder is an independently deployable stack (PLAN.md 11.4). Run them with
 | Stack | Services | Phase | State |
 |---|---|---|---|
 | `infrastructure` | Traefik, SeaweedFS (`weed mini`: master, volume, filer, S3, Iceberg REST, admin UI) | 1-2 | **running** |
-| `ingestion` | Kafka, Kafka Connect/Debezium, OTel Collector, ingestion services | 2-3 | **Kafka + Connect running**; Collector and services pending |
+| `ingestion` | Kafka, Kafka Connect/Debezium, OTel Collector, ingestion services | 2-3 | **Kafka, Connect, Collector running**; ingestion services pending |
 | `processing` | Airflow 3 (api-server, scheduler, dag-processor, + Postgres), dbt/DuckDB runner | 4 | **Airflow running**; dbt runner pending |
 | `analytics` | Trino, Superset (+ DB, Redis) | 2, 5 | **Trino running**; Superset pending |
 | `governance` | OpenMetadata (+ DB, search) | 5 | pending |

@@ -19,6 +19,8 @@ services:
       - "--storage.tsdb.path=/prometheus"
       - "--storage.tsdb.retention.time=15d"
       - "--web.enable-lifecycle"
+      # The Collector pushes metrics via prometheusremotewrite.
+      - "--web.enable-remote-write-receiver"
     volumes:
       - ../../config/observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus-data:/prometheus

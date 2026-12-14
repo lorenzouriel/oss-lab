@@ -1,0 +1,95 @@
+# OpenTelemetry Collector: the one component that feeds both destinations
+# (PLAN.md 5.5). Every signal fans out to the operational backend AND to Kafka,
+# from which the Lakehouse ingestion services write Bronze.
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  # Refuse work before the container is OOM-killed rather than after.
+  memory_limiter:
+    check_interval: 5s
+    limit_percentage: 75
+    spike_limit_percentage: 15
+
+  # Batching is the defence against the small-file problem on the Iceberg side
+  # (PLAN.md 17.4): one Kafka record per span would become one tiny Parquet file.
+  batch:
+    timeout: 10s
+    send_batch_size: 2000
+    send_batch_max_size: 4000
+
+exporters:
+  # --- operational backends ---------------------------------------------
+  otlphttp/loki:
+    # Loki 3.x accepts OTLP natively; the exporter appends /v1/logs.
+    endpoint: http://loki:3100/otlp
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+  prometheusremotewrite:
+    # Requires --web.enable-remote-write-receiver on Prometheus.
+    endpoint: http://prometheus:9090/api/v1/write
+    tls:
+      insecure: true
+
+  # --- lakehouse path ----------------------------------------------------
+  # Separate topics per signal (PLAN.md 5.5). otlp_proto keeps the original
+  # resource attributes, event attributes and timestamps intact (PLAN.md 5.5),
+  # which a flattened encoding would drop.
+  kafka/logs:
+    # Quoted: unquoted, "kafka:9092" inside a flow sequence parses as a map.
+    brokers: ["${env:KAFKA_BOOTSTRAP_SERVERS}"]
+    protocol_version: "${env:KAFKA_PROTOCOL_VERSION}"
+    topic: "${env:KAFKA_TELEMETRY_TOPIC_PREFIX}.logs"
+    encoding: otlp_proto
+    partition_logs_by_resource_attributes: true
+  kafka/traces:
+    # Quoted: unquoted, "kafka:9092" inside a flow sequence parses as a map.
+    brokers: ["${env:KAFKA_BOOTSTRAP_SERVERS}"]
+    protocol_version: "${env:KAFKA_PROTOCOL_VERSION}"
+    topic: "${env:KAFKA_TELEMETRY_TOPIC_PREFIX}.traces"
+    encoding: otlp_proto
+    partition_traces_by_id: true
+  kafka/metrics:
+    # Quoted: unquoted, "kafka:9092" inside a flow sequence parses as a map.
+    brokers: ["${env:KAFKA_BOOTSTRAP_SERVERS}"]
+    protocol_version: "${env:KAFKA_PROTOCOL_VERSION}"
+    topic: "${env:KAFKA_TELEMETRY_TOPIC_PREFIX}.metrics"
+    encoding: otlp_proto
+    partition_metrics_by_resource_attributes: true
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+service:
+  extensions: [health_check]
+  pipelines:
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlphttp/loki, kafka/logs]
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlp/tempo, kafka/traces]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [prometheusremotewrite, kafka/metrics]
+  telemetry:
+    metrics:
+      # Scraped by Prometheus as the `otel-collector` job.
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 0.0.0.0
+                port: 8888

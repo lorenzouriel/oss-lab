@@ -54,3 +54,6 @@ superset-trino: ## Register Trino as a Superset database (idempotent)
 	@docker exec -e SUPERSET_ADMIN_USER -e SUPERSET_ADMIN_PASSWORD \
 	  -e TRINO_HOST -e TRINO_PORT -e TRINO_CATALOG \
 	  rcd_superset python /scripts/register_superset_trino.py
+
+verify-telemetry: ## Phase 6 gate: prove telemetry reaches Kafka and the backends
+	@./scripts/verify_telemetry.sh

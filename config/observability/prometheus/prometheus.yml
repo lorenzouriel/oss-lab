@@ -23,6 +23,10 @@ scrape_configs:
     static_configs:
       - targets: ["trino:8080"]
 
+  - job_name: otel-collector
+    static_configs:
+      - targets: ["otel-collector:8888"]
+
 # Kafka and SeaweedFS need extra exporters before they can be scraped:
 # Kafka a JMX exporter, SeaweedFS the -metricsPort flag. Add them with the
 # services that need them, not speculatively.
