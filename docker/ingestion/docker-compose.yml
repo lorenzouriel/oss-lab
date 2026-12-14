@@ -1,10 +1,146 @@
 # Layer: ingestion - CDC transport and telemetry collection (PLAN.md 5.2, 5.5)
-# Phase 2 adds: kafka, kafka-connect (Debezium connectors from
-#   config/ingestion/kafka-connect/connectors/).
-# Phase 3 adds: cdc-sink, mongo-extract, file-ingest and otel-sink services
-#   built from ../../ingestion (see ingestion/README.md).
-# Phase 6 adds: otel-collector (routes to Kafka and to the observability stack).
+# Phase 3 adds: cdc-sink, mongo-extract and file-ingest services built from
+#   ../../ingestion (see ingestion/README.md).
+# The OTel Collector lives here, not in docker/observability, because it feeds
+# Kafka as well as the operational backends (PLAN.md 5.5).
 name: rcd-ingestion
+
+services:
+  # Single-node KRaft: broker and controller in one process. Fine for a dev
+  # environment, never for a critical one.
+  kafka:
+    image: ${KAFKA_IMAGE}
+    container_name: rcd_kafka
+    hostname: kafka
+    restart: unless-stopped
+    mem_limit: ${KAFKA_MEM_LIMIT}
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      # Defaults are 3; a single broker cannot satisfy that and the internal
+      # topics silently fail to create.
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_LOG_RETENTION_MS: ${KAFKA_RETENTION_MS}
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka:9092 >/dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      retries: 15
+      start_period: 30s
+    networks:
+      - rcd-ingestion
+      - rcd-backbone
+
+  kafka-connect:
+    image: ${KAFKA_CONNECT_IMAGE}
+    container_name: rcd_kafka_connect
+    restart: unless-stopped
+    mem_limit: ${KAFKA_CONNECT_MEM_LIMIT}
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      # The image ships ~15 connectors and scans them all at boot; at 1g it was
+      # OOM-killed 27 times before the REST API ever came up. The heap must be
+      # pinned well under the cap to leave room for metaspace and plugin loading.
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx1g"
+      BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS}
+      GROUP_ID: rcd-connect
+      CONFIG_STORAGE_TOPIC: _connect_configs
+      OFFSET_STORAGE_TOPIC: _connect_offsets
+      STATUS_STORAGE_TOPIC: _connect_status
+      CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      STATUS_STORAGE_REPLICATION_FACTOR: 1
+      KEY_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      VALUE_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      CONNECT_KEY_CONVERTER_SCHEMAS_ENABLE: "true"
+      CONNECT_VALUE_CONVERTER_SCHEMAS_ENABLE: "true"
+    volumes:
+      - ../../config/ingestion/kafka-connect/connectors:/connector-definitions:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8083/ >/dev/null"]
+      interval: 15s
+      timeout: 10s
+      retries: 15
+      start_period: 45s
+    networks:
+      - rcd-ingestion
+      - rcd-backbone
+      # Phase 3: add rcd-corp_default (external) here so Debezium can reach
+      # rcd_postgres / rcd_sqlserver / rcd_mongodb by container name.
+
+  otel-collector:
+    image: ${OTEL_COLLECTOR_IMAGE}
+    container_name: rcd_lake_otel_collector
+    restart: unless-stopped
+    mem_limit: ${OTEL_COLLECTOR_MEM_LIMIT}
+    command: ["--config=/etc/otelcol/config.yaml"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS}
+      KAFKA_TELEMETRY_TOPIC_PREFIX: ${KAFKA_TELEMETRY_TOPIC_PREFIX}
+      # Kafka 4.x refuses clients below 2.1, so this cannot be the exporter
+      # README's 2.0.0 example value.
+      KAFKA_PROTOCOL_VERSION: ${KAFKA_PROTOCOL_VERSION}
+    volumes:
+      - ../../config/ingestion/otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
+    healthcheck:
+      test: ["CMD", "/otelcol-contrib", "--version"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - rcd-ingestion
+      # Loki, Tempo and Prometheus are reachable here.
+      - rcd-backbone
+
+  # Kafka -> Iceberg Bronze. Offsets are committed only after the Iceberg
+  # commit returns, so a crash re-delivers rather than loses (PLAN.md 5.2).
+  otel-sink:
+    image: rcd-ingestion:${INGESTION_IMAGE_TAG}
+    build:
+      context: ../../ingestion
+      dockerfile: Dockerfile
+    container_name: rcd_otel_sink
+    restart: unless-stopped
+    mem_limit: ${OTEL_SINK_MEM_LIMIT}
+    command: ["python", "-m", "telemetry.sink"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS}
+      KAFKA_TELEMETRY_TOPIC_PREFIX: ${KAFKA_TELEMETRY_TOPIC_PREFIX}
+      ICEBERG_REST_URI: ${ICEBERG_REST_URI}
+      ICEBERG_TABLE_BUCKET: warehouse
+      S3_ENDPOINT: ${S3_ENDPOINT}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY}
+      S3_SECRET_KEY: ${S3_SECRET_KEY}
+      S3_REGION: ${S3_REGION}
+      SINK_BATCH_SIZE: ${SINK_BATCH_SIZE}
+      SINK_BATCH_SECONDS: ${SINK_BATCH_SECONDS}
+    networks:
+      - rcd-ingestion
+      - rcd-backbone
+
+volumes:
+  kafka-data:
 
 networks:
   rcd-ingestion:

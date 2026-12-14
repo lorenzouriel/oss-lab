@@ -1,9 +1,163 @@
 # Layer: processing - orchestration and transformation (PLAN.md 7)
-# Phase 4 adds: airflow-postgres, airflow-scheduler, airflow-webserver,
-#   airflow-init and the dbt runner (dbt + DuckDB against the Iceberg catalog).
-# Mounts: ../../dags, ../../dbt, ../../ingestion, ../../config/processing/airflow,
-#   ../../config/processing/dbt.
+# Phase 4 also adds the dbt runner (dbt + DuckDB against the Iceberg catalog).
+#
+# Airflow 3 is service-oriented: the webserver became `api-server`, and the
+# dag-processor must run as its own service even in a dev environment.
 name: rcd-processing
+
+x-airflow-common: &airflow-common
+  image: ${AIRFLOW_IMAGE}
+  environment: &airflow-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY}
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "true"
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${AIRFLOW_DB_USER}:${AIRFLOW_DB_PASSWORD}@airflow-postgres:5432/${AIRFLOW_DB_NAME}
+    # Shared by every component to sign and verify internal API calls; they all
+    # fail to talk to each other if this differs between them.
+    AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET}
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    AIRFLOW__API__BASE_URL: http://airflow.${BASE_DOMAIN}:${TRAEFIK_HTTP_PORT}
+    # Airflow 3 defaults to SimpleAuthManager: `airflow users create` no longer
+    # exists, users are declared here and passwords live in a generated file.
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: ${AIRFLOW_ADMIN_USER}:admin
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /opt/airflow/auth/passwords.json
+    AIRFLOW__LOGGING__LOGGING_LEVEL: INFO
+    # The lakehouse's own endpoints, for DAGs and the dbt runner.
+    ICEBERG_REST_URI: ${ICEBERG_REST_URI}
+    S3_ENDPOINT: ${S3_ENDPOINT}
+    S3_ENDPOINT_HOSTPORT: ${S3_ENDPOINT_HOSTPORT}
+    S3_ACCESS_KEY: ${S3_ACCESS_KEY}
+    S3_SECRET_KEY: ${S3_SECRET_KEY}
+    S3_REGION: ${S3_REGION}
+    KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS}
+  volumes:
+    - ../../dags:/opt/airflow/dags
+    - ../../dbt:/opt/airflow/dbt
+    - ../../ingestion:/opt/airflow/ingestion
+    - airflow-logs:/opt/airflow/logs
+    - airflow-auth:/opt/airflow/auth
+  user: "50000:0"
+  depends_on: &airflow-deps
+    airflow-postgres:
+      condition: service_healthy
+    airflow-init:
+      condition: service_completed_successfully
+
+services:
+  airflow-postgres:
+    image: postgres:16-alpine
+    container_name: rcd_airflow_postgres
+    restart: unless-stopped
+    mem_limit: ${AIRFLOW_DB_MEM_LIMIT}
+    environment:
+      POSTGRES_USER: ${AIRFLOW_DB_USER}
+      POSTGRES_PASSWORD: ${AIRFLOW_DB_PASSWORD}
+      POSTGRES_DB: ${AIRFLOW_DB_NAME}
+    volumes:
+      - airflow-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${AIRFLOW_DB_USER} -d ${AIRFLOW_DB_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - rcd-processing
+
+  # A fresh named volume is root-owned; uid 50000 cannot write to it until this
+  # runs. Separate from airflow-init because root cannot run the airflow CLI.
+  airflow-auth-init:
+    image: alpine:3.21
+    container_name: rcd_airflow_auth_init
+    command: ["sh", "-c", "mkdir -p /auth && chown -R 50000:0 /auth && chmod 775 /auth"]
+    volumes:
+      - airflow-auth:/auth
+    networks:
+      - rcd-processing
+
+  # Runs once: migrate the metadata DB, then seed the admin password.
+  airflow-init:
+    image: ${AIRFLOW_IMAGE}
+    container_name: rcd_airflow_init
+    entrypoint: /bin/bash
+    command: >
+      -c "airflow db migrate &&
+          python -c \"import json, os; open('/opt/airflow/auth/passwords.json','w').write(json.dumps({os.environ['AIRFLOW_ADMIN_USER']: os.environ['AIRFLOW_ADMIN_PASSWORD']}))\" &&
+          echo 'admin password seeded'"
+    environment:
+      <<: *airflow-env
+      AIRFLOW_ADMIN_USER: ${AIRFLOW_ADMIN_USER}
+      AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD}
+    volumes:
+      - airflow-auth:/opt/airflow/auth
+    user: "50000:0"
+    depends_on:
+      airflow-postgres:
+        condition: service_healthy
+      airflow-auth-init:
+        condition: service_completed_successfully
+    networks:
+      - rcd-processing
+
+  airflow-apiserver:
+    <<: *airflow-common
+    container_name: rcd_airflow_apiserver
+    restart: unless-stopped
+    mem_limit: ${AIRFLOW_APISERVER_MEM_LIMIT}
+    command: api-server
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/api/v2/version"]
+      interval: 15s
+      timeout: 10s
+      retries: 15
+      start_period: 45s
+    networks:
+      - rcd-processing
+      - rcd-backbone
+      - rcd-proxy
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.airflow.rule=Host(`airflow.${BASE_DOMAIN}`) || Host(`airflow.localhost`)"
+      - "traefik.http.routers.airflow.entrypoints=web"
+      - "traefik.http.services.airflow.loadbalancer.server.port=8080"
+
+  airflow-scheduler:
+    <<: *airflow-common
+    container_name: rcd_airflow_scheduler
+    restart: unless-stopped
+    mem_limit: ${AIRFLOW_SCHEDULER_MEM_LIMIT}
+    command: scheduler
+    networks:
+      - rcd-processing
+      - rcd-backbone
+
+  # Without this, a deferrable operator parks in `deferred` and never resumes -
+  # no error anywhere, just a task that hangs. Airflow's health panel reports a
+  # null triggerer heartbeat when it is missing.
+  airflow-triggerer:
+    <<: *airflow-common
+    container_name: rcd_airflow_triggerer
+    restart: unless-stopped
+    mem_limit: ${AIRFLOW_TRIGGERER_MEM_LIMIT}
+    command: triggerer
+    networks:
+      - rcd-processing
+      - rcd-backbone
+
+  airflow-dag-processor:
+    <<: *airflow-common
+    container_name: rcd_airflow_dag_processor
+    restart: unless-stopped
+    mem_limit: ${AIRFLOW_DAG_PROCESSOR_MEM_LIMIT}
+    command: dag-processor
+    networks:
+      - rcd-processing
+      - rcd-backbone
+
+volumes:
+  airflow-db:
+  airflow-logs:
+  airflow-auth:
 
 networks:
   rcd-processing:

@@ -6,25 +6,20 @@ services:
     image: ${TRAEFIK_IMAGE}
     container_name: rcd_traefik
     restart: unless-stopped
+    mem_limit: 128m
     security_opt:
       - no-new-privileges:true
     ports:
-      - "80:80"
-      - "443:443"
+      - "${TRAEFIK_HTTP_PORT}:80"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - ../../config/infrastructure/traefik/dynamic:/etc/traefik/dynamic:ro
-      - ../../config/infrastructure/traefik/certs:/certs:ro
     command:
       - "--providers.docker=true"
       - "--providers.docker.exposedbydefault=false"
       - "--providers.docker.network=rcd-proxy"
       - "--providers.file.directory=/etc/traefik/dynamic"
       - "--entrypoints.web.address=:80"
-      - "--entrypoints.web.http.redirections.entrypoint.to=websecure"
-      - "--entrypoints.web.http.redirections.entrypoint.scheme=https"
-      - "--entrypoints.websecure.address=:443"
-      - "--entrypoints.websecure.http.tls=true"
       - "--api.dashboard=true"
       - "--api.insecure=false"
       - "--log.level=INFO"
@@ -34,17 +29,59 @@ services:
       - rcd-proxy
     labels:
       - "traefik.enable=true"
-      - "traefik.http.routers.dashboard.rule=Host(`${TRAEFIK_DASHBOARD_HOST}`)"
-      - "traefik.http.routers.dashboard.entrypoints=websecure"
+      - "traefik.http.routers.dashboard.rule=Host(`${TRAEFIK_DASHBOARD_HOST}`) || Host(`traefik.localhost`)"
+      - "traefik.http.routers.dashboard.entrypoints=web"
       - "traefik.http.routers.dashboard.service=api@internal"
-      - "traefik.http.routers.dashboard.tls=true"
       - "traefik.http.routers.dashboard.middlewares=dashboard-auth@docker"
       - "traefik.http.middlewares.dashboard-auth.basicauth.users=${TRAEFIK_DASHBOARD_AUTH}"
 
-  # Phase 2 adds here: seaweedfs-master, seaweedfs-volume, seaweedfs-filer,
-  # seaweedfs-s3 (S3 gateway + Iceberg REST Catalog).
-  # Volumes: seaweedfs-master, seaweedfs-volume, seaweedfs-filer.
-  # Networks: rcd-backbone (+ rcd-proxy for the filer UI only).
+  # One process: master, volume, filer, S3 gateway, Iceberg REST Catalog, admin UI.
+  # Replaces the four-container split and the old bootstrap script - buckets are
+  # pre-created from flags, and the admin S3 identity from AWS_* env vars.
+  seaweedfs:
+    image: ${SEAWEEDFS_IMAGE}
+    container_name: rcd_seaweedfs
+    restart: unless-stopped
+    mem_limit: 1g
+    entrypoint: ["weed", "mini"]
+    command:
+      - "-dir=/data"
+      - "-ip=seaweedfs"
+      # -ip sets both advertised and bound address; without this every
+      # in-container localhost probe is refused forever.
+      - "-ip.bind=0.0.0.0"
+      - "-bucket=${LAKEHOUSE_BUCKET}"
+      - "-tableBucket=warehouse:ICEBERG"
+      - "-s3.port=8333"
+      - "-s3.port.iceberg=8181"
+      - "-s3.port.lance=0"
+      - "-admin.port=12535"
+      - "-admin.user=${S3_ACCESS_KEY}"
+      - "-admin.password=${S3_SECRET_KEY}"
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
+      S3_TABLE_BUCKET: warehouse
+    volumes:
+      - ../../data/seaweedfs:/data
+    healthcheck:
+      # The master, never S3: S3 correctly answers 403 until a request is signed,
+      # which wget/curl report as failure.
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9333/cluster/status"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    networks:
+      - rcd-backbone
+      - rcd-proxy
+    labels:
+      - "traefik.enable=true"
+      # Admin UI only. S3 (8333) and the Iceberg catalog (8181) stay on the
+      # private network - no route, no published port (PLAN.md 11.5, 13.3).
+      - "traefik.http.routers.storage.rule=Host(`storage.${BASE_DOMAIN}`) || Host(`storage.localhost`)"
+      - "traefik.http.routers.storage.entrypoints=web"
+      - "traefik.http.services.storage.loadbalancer.server.port=12535"
 
 networks:
   rcd-proxy:
