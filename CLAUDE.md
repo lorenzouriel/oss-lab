@@ -9,8 +9,11 @@ machine: infrastructure (Traefik, SeaweedFS), analytics (Trino), ingestion (Kafk
 and observability (Prometheus, Loki, Tempo, Grafana). `make verify-catalog` is the Phase 2 gate and
 passes 6/6; Trino has proven CREATE/INSERT/MERGE/SELECT on Iceberg over SeaweedFS.
 
-Still unwritten: Airflow (processing), Superset, OpenMetadata (governance), the OTel Collector, every
-Debezium connector definition, and all DAGs, dbt models and ingestion modules.
+Telemetry runs end to end: Collector -> Kafka -> `otel-sink` -> Iceberg Bronze, queryable in Trino.
+`make verify-telemetry` is that gate.
+
+Still unwritten: OpenMetadata (governance), the dbt runner, every Debezium connector definition, the
+CDC/Mongo/file ingestion modules, and all DAGs and dbt models.
 
 This is a **restart**. `dev` deleted the previous architecture's whole tree — the old `CLAUDE.md`,
 an 11-epic / 103-story backlog (`docs/tasks/`), ADRs, and a working `infra/` slice. `main` still
@@ -119,6 +122,8 @@ ingestion invariants (PLAN.md 4.3, 5.2) — see [ingestion/README.md](ingestion/
 | The Kafka exporter **requires** `protocol_version`, and Kafka 4.x refuses clients below 2.1 - so the README's `2.0.0` example will not do; we use `3.6.0`. | verified 2026-12-13 |
 | `prometheusremotewrite` needs `--web.enable-remote-write-receiver` on Prometheus; without it metrics are dropped at the receiver. | verified 2026-12-13 |
 | Loki indexes **only** `service_name` from OTLP by default; other resource attributes arrive as structured metadata, so they must be filtered after the stream selector (`{service_name=~".+"} \| rcd_probe="x"`), not inside it. Promote one with `limits_config.otlp_config` if it needs indexing. | verified 2026-12-13 |
+| PyIceberg reaches the catalog with `credential="<access-key>:<secret-key>"`, which runs the same OAuth2 grant Trino does not use (Trino signs SigV4). Also needs `s3.force-virtual-addressing: false`. | verified 2026-12-13 |
+| `.env` shipped `seaweedfs-s3` hostnames from the abandoned four-container split. Trino hid it by hardcoding `seaweedfs` in its catalog file; the first service to read `ICEBERG_REST_URI` failed on DNS. Service name is **`seaweedfs`**. | verified 2026-12-13 |
 
 This working tree was destroyed twice by `git clean -fdx` before the restart. Never run or suggest
 it here, and commit a scaffold the moment it exists.

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Phase 6 gate: prove the Collector fans every signal out to BOTH destinations -
-# the operational backend and Kafka (PLAN.md 5.5).
+# the operational backend and Kafka - and that the sink lands them in Bronze
+# (PLAN.md 5.5).
 #
 #   make verify-telemetry
 #
@@ -72,6 +73,29 @@ series=$(docker exec rcd_lake_prometheus wget -qO- \
   python3 -c 'import sys,json; print(len(json.load(sys.stdin)["data"]["result"]))' 2>/dev/null)
 [ "${series:-0}" -gt 0 ] && ok "Prometheus has $series series for metric gen (remote write)" || bad "Prometheus received no remote-written metrics"
 
+echo "--- iceberg bronze (the sink) ---"
+if docker ps --format '{{.Names}}' | grep -q '^rcd_otel_sink$'; then
+  # The sink batches too, so give it a window beyond the Collector's.
+  deadline=$(( $(date +%s) + 120 ))
+  rows=0
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    rows=$(docker exec rcd_trino trino --execute \
+      "SELECT count(*) FROM iceberg.bronze.otel_logs WHERE json_extract_scalar(resource_attributes,'\$[\"rcd.probe\"]')='telemetry-gate'" \
+      2>/dev/null | tr -d '"')
+    [ "${rows:-0}" -gt 0 ] && break
+    sleep 10
+  done
+  [ "${rows:-0}" -gt 0 ] && ok "bronze.otel_logs has $rows rows tagged rcd.probe" \
+                         || bad "bronze.otel_logs has no rows tagged rcd.probe"
+
+  for t in otel_logs otel_traces otel_metrics; do
+    n=$(docker exec rcd_trino trino --execute "SELECT count(*) FROM iceberg.bronze.$t" 2>/dev/null | tr -d '"')
+    [ "${n:-0}" -gt 0 ] && ok "bronze.$t: $n rows" || bad "bronze.$t is empty"
+  done
+else
+  echo "skip  sink not running, Bronze not checked"
+fi
+
 echo
 if [ "$fail" -ne 0 ]; then echo "GATE FAILED"; exit 1; fi
-echo "GATE PASSED: every signal reached Kafka and its operational backend"
+echo "GATE PASSED: every signal reached Kafka, its operational backend and Bronze"

@@ -1,0 +1,5 @@
+# Versions resolved at first build; PLAN.md 20 leaves the matrix open, so these
+# are the working set rather than a final decision.
+pyiceberg[pyarrow]==0.10.0
+confluent-kafka==2.11.1
+opentelemetry-proto==1.29.0
