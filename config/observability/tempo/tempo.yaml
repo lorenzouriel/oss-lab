@@ -1,0 +1,30 @@
+# Local-filesystem Tempo for the lakehouse's own traces.
+stream_over_http_enabled: true
+
+server:
+  http_listen_port: 3200
+  log_level: info
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+
+ingester:
+  max_block_duration: 5m
+
+storage:
+  trace:
+    backend: local
+    # A flushed block is invisible to the querier until the next poll; the 5m
+    # default is a long wait in a lab.
+    blocklist_poll: 1m
+    wal:
+      path: /var/tempo/wal
+    local:
+      path: /var/tempo/blocks
+
+usage_report:
+  reporting_enabled: false

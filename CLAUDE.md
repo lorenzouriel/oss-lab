@@ -2,11 +2,15 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## State: PRD + scaffold, nothing deployed
+## State: infrastructure running, data path proven, no pipelines yet
 
-[PLAN.md](PLAN.md) (PRD v1.0, 2026-12-12) is the design authority. The tree holds the folder
-structure every later phase writes into, plus one real service (Traefik). No Compose stack but
-`infrastructure` defines a service; no DAG, dbt model or ingestion module exists yet.
+[PLAN.md](PLAN.md) (PRD v1.0, 2026-12-12) is the design authority. Four stacks run locally on this
+machine: infrastructure (Traefik, SeaweedFS), analytics (Trino), ingestion (Kafka, Kafka Connect)
+and observability (Prometheus, Loki, Tempo, Grafana). `make verify-catalog` is the Phase 2 gate and
+passes 6/6; Trino has proven CREATE/INSERT/MERGE/SELECT on Iceberg over SeaweedFS.
+
+Still unwritten: Airflow (processing), Superset, OpenMetadata (governance), the OTel Collector, every
+Debezium connector definition, and all DAGs, dbt models and ingestion modules.
 
 This is a **restart**. `dev` deleted the previous architecture's whole tree — the old `CLAUDE.md`,
 an 11-epic / 103-story backlog (`docs/tasks/`), ADRs, and a working `infra/` slice. `main` still
@@ -100,6 +104,13 @@ ingestion invariants (PLAN.md 4.3, 5.2) — see [ingestion/README.md](ingestion/
 | Trino is ready at `"starting":false`, not when `/v1/info` answers. | `f9f4359:infra/scripts/wait_for_trino.sh` |
 | SeaweedFS `-ip=<name>` also binds, so it needs `-ip.bind=0.0.0.0`; health-probe the master `:9333/cluster/status`, never S3 (S3 returns 403 until signed). | `f9f4359` |
 | SQL Server 2025 + modern JDBC default to `encrypt=true` and reject the container's self-signed cert — `encrypt=false` in the lab. | `f9f4359` |
+| `weed mini` runs master, volume, filer, S3, Iceberg REST and the admin UI in one process; `-bucket` and `-tableBucket=name:ICEBERG` pre-create buckets, so no bootstrap script is needed. | verified 2026-12-13 |
+| The catalog takes **two** auth schemes: SigV4 (Trino, Spark) and OAuth2 `client_credentials` at `POST /v1/oauth/tokens` with the S3 keys as client id/secret (DuckDB). Basic auth is refused with 403. | verified 2026-12-13 |
+| `LoadTableResult` puts `metadata-location` at the **top level**, not inside `metadata`. | verified 2026-12-13 |
+| Debezium Connect OOM-loops at `mem_limit: 1g` (27 restarts) — it scans ~15 bundled connectors at boot. Needs 2g with `KAFKA_HEAP_OPTS=-Xms256m -Xmx1g`. | verified 2026-12-13 |
+| Trino's `/metrics` answers 401 without an identified user; any username works via a scrape `X-Trino-User` header while no auth plugin is set. | verified 2026-12-13 |
+| Apache2 holds `:80` on this host, so Traefik's web entrypoint publishes on `${TRAEFIK_HTTP_PORT}` (8080). | verified 2026-12-13 |
+| rcd-corp already owns the container names `rcd_prometheus`, `rcd_grafana`, `rcd_loki`, `rcd_tempo`; ours are `rcd_lake_*`. | verified 2026-12-13 |
 
 This working tree was destroyed twice by `git clean -fdx` before the restart. Never run or suggest
 it here, and commit a scaffold the moment it exists.

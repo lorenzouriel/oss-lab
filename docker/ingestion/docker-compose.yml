@@ -1,10 +1,87 @@
 # Layer: ingestion - CDC transport and telemetry collection (PLAN.md 5.2, 5.5)
-# Phase 2 adds: kafka, kafka-connect (Debezium connectors from
-#   config/ingestion/kafka-connect/connectors/).
-# Phase 3 adds: cdc-sink, mongo-extract, file-ingest and otel-sink services
-#   built from ../../ingestion (see ingestion/README.md).
-# Phase 6 adds: otel-collector (routes to Kafka and to the observability stack).
+# Phase 3 adds: cdc-sink, mongo-extract, file-ingest and otel-sink services built
+#   from ../../ingestion (see ingestion/README.md).
 name: rcd-ingestion
+
+services:
+  # Single-node KRaft: broker and controller in one process. Fine for a dev
+  # environment, never for a critical one.
+  kafka:
+    image: ${KAFKA_IMAGE}
+    container_name: rcd_kafka
+    hostname: kafka
+    restart: unless-stopped
+    mem_limit: ${KAFKA_MEM_LIMIT}
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      # Defaults are 3; a single broker cannot satisfy that and the internal
+      # topics silently fail to create.
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_LOG_RETENTION_MS: ${KAFKA_RETENTION_MS}
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka:9092 >/dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      retries: 15
+      start_period: 30s
+    networks:
+      - rcd-ingestion
+      - rcd-backbone
+
+  kafka-connect:
+    image: ${KAFKA_CONNECT_IMAGE}
+    container_name: rcd_kafka_connect
+    restart: unless-stopped
+    mem_limit: ${KAFKA_CONNECT_MEM_LIMIT}
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      # The image ships ~15 connectors and scans them all at boot; at 1g it was
+      # OOM-killed 27 times before the REST API ever came up. The heap must be
+      # pinned well under the cap to leave room for metaspace and plugin loading.
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx1g"
+      BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS}
+      GROUP_ID: rcd-connect
+      CONFIG_STORAGE_TOPIC: _connect_configs
+      OFFSET_STORAGE_TOPIC: _connect_offsets
+      STATUS_STORAGE_TOPIC: _connect_status
+      CONFIG_STORAGE_REPLICATION_FACTOR: 1
+      OFFSET_STORAGE_REPLICATION_FACTOR: 1
+      STATUS_STORAGE_REPLICATION_FACTOR: 1
+      KEY_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      VALUE_CONVERTER: org.apache.kafka.connect.json.JsonConverter
+      CONNECT_KEY_CONVERTER_SCHEMAS_ENABLE: "true"
+      CONNECT_VALUE_CONVERTER_SCHEMAS_ENABLE: "true"
+    volumes:
+      - ../../config/ingestion/kafka-connect/connectors:/connector-definitions:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8083/ >/dev/null"]
+      interval: 15s
+      timeout: 10s
+      retries: 15
+      start_period: 45s
+    networks:
+      - rcd-ingestion
+      - rcd-backbone
+      # Phase 3: add rcd-corp_default (external) here so Debezium can reach
+      # rcd_postgres / rcd_sqlserver / rcd_mongodb by container name.
+
+volumes:
+  kafka-data:
 
 networks:
   rcd-ingestion:

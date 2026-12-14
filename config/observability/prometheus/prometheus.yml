@@ -1,0 +1,28 @@
+# Scrapes the lakehouse's own services (PLAN.md 12).
+global:
+  scrape_interval: 30s
+  evaluation_interval: 30s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: traefik
+    # Enabled by --metrics.prometheus on the Traefik service.
+    static_configs:
+      - targets: ["traefik:8080"]
+
+  - job_name: trino
+    metrics_path: /metrics
+    # Trino answers /metrics with 401 unless a user is identified; with no auth
+    # plugin configured any username is accepted.
+    http_headers:
+      X-Trino-User:
+        values: ["prometheus"]
+    static_configs:
+      - targets: ["trino:8080"]
+
+# Kafka and SeaweedFS need extra exporters before they can be scraped:
+# Kafka a JMX exporter, SeaweedFS the -metricsPort flag. Add them with the
+# services that need them, not speculatively.
