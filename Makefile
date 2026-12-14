@@ -49,3 +49,8 @@ verify-catalog: ## Phase 2 gate: prove the Iceberg REST Catalog commits a table
 	  -e S3_ACCESS_KEY -e S3_SECRET_KEY --env-file .env \
 	  -v "$(CURDIR)/scripts:/scripts:ro" \
 	  python:3.12-alpine python -I /scripts/verify_catalog.py
+
+superset-trino: ## Register Trino as a Superset database (idempotent)
+	@docker exec -e SUPERSET_ADMIN_USER -e SUPERSET_ADMIN_PASSWORD \
+	  -e TRINO_HOST -e TRINO_PORT -e TRINO_CATALOG \
+	  rcd_superset python /scripts/register_superset_trino.py

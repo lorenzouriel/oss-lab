@@ -1,6 +1,24 @@
 # Layer: analytics - query engine and BI (PLAN.md 9)
-# Phase 5 adds: superset, superset-postgres, superset-redis, superset-init.
 name: rcd-analytics
+
+x-superset-common: &superset-common
+  image: rcd-superset:${SUPERSET_IMAGE_TAG}
+  build:
+    context: .
+    dockerfile: superset.Dockerfile
+    args:
+      SUPERSET_IMAGE: ${SUPERSET_IMAGE}
+  environment: &superset-env
+    SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY}
+    SUPERSET_DB_USER: ${SUPERSET_DB_USER}
+    SUPERSET_DB_PASSWORD: ${SUPERSET_DB_PASSWORD}
+    SUPERSET_DB_NAME: ${SUPERSET_DB_NAME}
+    SUPERSET_CONFIG_PATH: /app/pythonpath/superset_config.py
+    PYTHONPATH: /app/pythonpath
+  volumes:
+    - ../../config/analytics/superset:/app/pythonpath:ro
+    - ../../scripts:/scripts:ro
+  user: "root"
 
 services:
   trino:
@@ -33,6 +51,81 @@ services:
       - "traefik.http.routers.trino.rule=Host(`trino.${BASE_DOMAIN}`)"
       - "traefik.http.routers.trino.entrypoints=web"
       - "traefik.http.services.trino.loadbalancer.server.port=8080"
+
+  superset-postgres:
+    image: postgres:16-alpine
+    container_name: rcd_superset_postgres
+    restart: unless-stopped
+    mem_limit: 256m
+    environment:
+      POSTGRES_USER: ${SUPERSET_DB_USER}
+      POSTGRES_PASSWORD: ${SUPERSET_DB_PASSWORD}
+      POSTGRES_DB: ${SUPERSET_DB_NAME}
+    volumes:
+      - superset-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${SUPERSET_DB_USER} -d ${SUPERSET_DB_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - rcd-analytics
+
+  superset-redis:
+    image: redis:7-alpine
+    container_name: rcd_superset_redis
+    restart: unless-stopped
+    mem_limit: 128m
+    volumes:
+      - superset-redis:/data
+    networks:
+      - rcd-analytics
+
+  # Runs once: migrate, create the admin, load default roles.
+  superset-init:
+    <<: *superset-common
+    container_name: rcd_superset_init
+    entrypoint: /bin/bash
+    command: >
+      -c "superset db upgrade &&
+          superset fab create-admin --username '${SUPERSET_ADMIN_USER}' --password '${SUPERSET_ADMIN_PASSWORD}' --firstname Lake --lastname Admin --email admin@${BASE_DOMAIN} || true &&
+          superset init"
+    depends_on:
+      superset-postgres:
+        condition: service_healthy
+    networks:
+      - rcd-analytics
+
+  superset:
+    <<: *superset-common
+    container_name: rcd_superset
+    restart: unless-stopped
+    mem_limit: ${SUPERSET_MEM_LIMIT}
+    command: ["gunicorn", "--bind", "0.0.0.0:8088", "--workers", "2", "--timeout", "300", "--limit-request-line", "0", "--limit-request-field_size", "0", "superset.app:create_app()"]
+    depends_on:
+      superset-postgres:
+        condition: service_healthy
+      superset-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8088/health"]
+      interval: 15s
+      timeout: 10s
+      retries: 15
+      start_period: 60s
+    networks:
+      - rcd-analytics
+      - rcd-backbone
+      - rcd-proxy
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.superset.rule=Host(`superset.${BASE_DOMAIN}`)"
+      - "traefik.http.routers.superset.entrypoints=web"
+      - "traefik.http.services.superset.loadbalancer.server.port=8088"
+
+volumes:
+  superset-db:
+  superset-redis:
 
 networks:
   rcd-analytics:

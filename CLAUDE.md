@@ -111,6 +111,10 @@ ingestion invariants (PLAN.md 4.3, 5.2) — see [ingestion/README.md](ingestion/
 | Trino's `/metrics` answers 401 without an identified user; any username works via a scrape `X-Trino-User` header while no auth plugin is set. | verified 2026-12-13 |
 | Apache2 holds `:80` on this host, so Traefik's web entrypoint publishes on `${TRAEFIK_HTTP_PORT}` (8080). | verified 2026-12-13 |
 | rcd-corp already owns the container names `rcd_prometheus`, `rcd_grafana`, `rcd_loki`, `rcd_tempo`; ours are `rcd_lake_*`. | verified 2026-12-13 |
+| Airflow 3 has **no `airflow users create`** - SimpleAuthManager is the default auth manager and users come from `core.simple_auth_manager_users` (`name:role`), with passwords in `core.simple_auth_manager_passwords_file`. Seed that file to control the password instead of letting it be generated. | verified 2026-12-13 |
+| Airflow 3 needs `dag-processor` as its own service, even locally; `webserver` is now `api-server`. | verified 2026-12-13 |
+| `root` cannot run the `airflow` CLI in `apache/airflow` (the venv belongs to uid 50000), and a fresh named volume is root-owned - so a separate non-airflow container has to chown it before init can write. | verified 2026-12-13 |
+| `apache/superset` ships **no database drivers at all**, not even `psycopg2` for its own metadata DB. Building a derived image that installs them is the supported path - see `docker/analytics/superset.Dockerfile`. Its venv is `/app/.venv`, so install with `/app/.venv/bin/pip`. | verified 2026-12-13 |
 
 This working tree was destroyed twice by `git clean -fdx` before the restart. Never run or suggest
 it here, and commit a scaffold the moment it exists.
