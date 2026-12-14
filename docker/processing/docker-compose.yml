@@ -131,6 +131,19 @@ services:
       - rcd-processing
       - rcd-backbone
 
+  # Without this, a deferrable operator parks in `deferred` and never resumes -
+  # no error anywhere, just a task that hangs. Airflow's health panel reports a
+  # null triggerer heartbeat when it is missing.
+  airflow-triggerer:
+    <<: *airflow-common
+    container_name: rcd_airflow_triggerer
+    restart: unless-stopped
+    mem_limit: ${AIRFLOW_TRIGGERER_MEM_LIMIT}
+    command: triggerer
+    networks:
+      - rcd-processing
+      - rcd-backbone
+
   airflow-dag-processor:
     <<: *airflow-common
     container_name: rcd_airflow_dag_processor
