@@ -124,6 +124,9 @@ ingestion invariants (PLAN.md 4.3, 5.2) — see [ingestion/README.md](ingestion/
 | Loki indexes **only** `service_name` from OTLP by default; other resource attributes arrive as structured metadata, so they must be filtered after the stream selector (`{service_name=~".+"} \| rcd_probe="x"`), not inside it. Promote one with `limits_config.otlp_config` if it needs indexing. | verified 2026-12-13 |
 | PyIceberg reaches the catalog with `credential="<access-key>:<secret-key>"`, which runs the same OAuth2 grant Trino does not use (Trino signs SigV4). Also needs `s3.force-virtual-addressing: false`. | verified 2026-12-13 |
 | `.env` shipped `seaweedfs-s3` hostnames from the abandoned four-container split. Trino hid it by hardcoding `seaweedfs` in its catalog file; the first service to read `ICEBERG_REST_URI` failed on DNS. Service name is **`seaweedfs`**. | verified 2026-12-13 |
+| Every router answers on `<svc>.localhost` as well as `<svc>.${BASE_DOMAIN}`. `*.localhost` resolves to loopback with no hosts file, so the UIs work without sudo; `.rcd.test` still needs `/etc/hosts`. | verified 2026-12-14 |
+| Trino behind a proxy needs `http-server.process-forwarded=true`, or every proxied request gets **406 "Server configuration does not allow processing of the X-Forwarded-For header"** and the Web UI is unreachable. `config/analytics/trino/config.properties` carries the image defaults plus that line. | verified 2026-12-14 |
+| Traefik's Docker provider ignores a container whose healthcheck is still `starting`, so a route 404s for the first ~45s after a recreate. Not a config error - wait for healthy. | verified 2026-12-14 |
 
 This working tree was destroyed twice by `git clean -fdx` before the restart. Never run or suggest
 it here, and commit a scaffold the moment it exists.

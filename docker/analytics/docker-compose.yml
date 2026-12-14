@@ -32,8 +32,10 @@ services:
       S3_REGION: ${S3_REGION}
       S3_ACCESS_KEY: ${S3_ACCESS_KEY}
       S3_SECRET_KEY: ${S3_SECRET_KEY}
+      CATALOG_MANAGEMENT: ${TRINO_CATALOG_MANAGEMENT}
     volumes:
       - ../../config/analytics/trino/catalog:/etc/trino/catalog:ro
+      - ../../config/analytics/trino/config.properties:/etc/trino/config.properties:ro
     healthcheck:
       # /v1/info answers long before Trino can serve queries; "starting":false
       # is the real readiness signal.
@@ -48,7 +50,7 @@ services:
       - rcd-proxy
     labels:
       - "traefik.enable=true"
-      - "traefik.http.routers.trino.rule=Host(`trino.${BASE_DOMAIN}`)"
+      - "traefik.http.routers.trino.rule=Host(`trino.${BASE_DOMAIN}`) || Host(`trino.localhost`)"
       - "traefik.http.routers.trino.entrypoints=web"
       - "traefik.http.services.trino.loadbalancer.server.port=8080"
 
@@ -119,7 +121,7 @@ services:
       - rcd-proxy
     labels:
       - "traefik.enable=true"
-      - "traefik.http.routers.superset.rule=Host(`superset.${BASE_DOMAIN}`)"
+      - "traefik.http.routers.superset.rule=Host(`superset.${BASE_DOMAIN}`) || Host(`superset.localhost`)"
       - "traefik.http.routers.superset.entrypoints=web"
       - "traefik.http.services.superset.loadbalancer.server.port=8088"
 

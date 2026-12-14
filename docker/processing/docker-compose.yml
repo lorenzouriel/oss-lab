@@ -117,7 +117,7 @@ services:
       - rcd-proxy
     labels:
       - "traefik.enable=true"
-      - "traefik.http.routers.airflow.rule=Host(`airflow.${BASE_DOMAIN}`)"
+      - "traefik.http.routers.airflow.rule=Host(`airflow.${BASE_DOMAIN}`) || Host(`airflow.localhost`)"
       - "traefik.http.routers.airflow.entrypoints=web"
       - "traefik.http.services.airflow.loadbalancer.server.port=8080"
 

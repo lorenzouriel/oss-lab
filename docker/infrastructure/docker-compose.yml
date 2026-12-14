@@ -29,7 +29,7 @@ services:
       - rcd-proxy
     labels:
       - "traefik.enable=true"
-      - "traefik.http.routers.dashboard.rule=Host(`${TRAEFIK_DASHBOARD_HOST}`)"
+      - "traefik.http.routers.dashboard.rule=Host(`${TRAEFIK_DASHBOARD_HOST}`) || Host(`traefik.localhost`)"
       - "traefik.http.routers.dashboard.entrypoints=web"
       - "traefik.http.routers.dashboard.service=api@internal"
       - "traefik.http.routers.dashboard.middlewares=dashboard-auth@docker"
@@ -79,7 +79,7 @@ services:
       - "traefik.enable=true"
       # Admin UI only. S3 (8333) and the Iceberg catalog (8181) stay on the
       # private network - no route, no published port (PLAN.md 11.5, 13.3).
-      - "traefik.http.routers.storage.rule=Host(`storage.${BASE_DOMAIN}`)"
+      - "traefik.http.routers.storage.rule=Host(`storage.${BASE_DOMAIN}`) || Host(`storage.localhost`)"
       - "traefik.http.routers.storage.entrypoints=web"
       - "traefik.http.services.storage.loadbalancer.server.port=12535"
 
